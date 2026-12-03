@@ -23,7 +23,7 @@ You can use the dashboard without Claude and post by hand.
 ## Start it
 
 ```bash
-git clone <this repository>
+git clone https://github.com/hassanhaidry/clip-ops.git
 cd clip-ops
 npm install
 npm start

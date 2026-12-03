@@ -75,8 +75,8 @@ export function useCopy() { const { toast } = useApp(); return (t: string, m: st
 
 /** Everything you can do with one post right now. */
 export function PostActions({ p }: { p: L.Post }) {
-  const { act, open } = useApp(), { clipOf, campOf, accOf } = useFind(), copy = useCopy(), c = clipOf(p), a = accOf(p), camp = campOf(c), [url, setUrl] = useState(''), [ago, setAgo] = useState(0);
-  if (p.status === 'posted') return <div className="row"><Btn main={!p.submittedAt} icon="copy" onClick={() => copy(p.url!, 'Link copied')}>Copy link</Btn>{!p.submittedAt && <>{camp.sourceUrl && <a className="btn" href={camp.sourceUrl} target="_blank" rel="noreferrer">Open the campaign</a>}<Btn onClick={() => act('post.submitted', { id: p.id }, 'Marked submitted')}>Mark submitted</Btn></>}</div>;
+  const { act, open, s } = useApp(), { clipOf, campOf, accOf } = useFind(), copy = useCopy(), whop = s.world.whop?.chromeProfile, c = clipOf(p), a = accOf(p), camp = campOf(c), [url, setUrl] = useState(''), [ago, setAgo] = useState(0);
+  if (p.status === 'posted') return <div className="row"><Btn main={!p.submittedAt} icon="copy" onClick={() => copy(p.url!, 'Link copied')}>Copy link</Btn>{!p.submittedAt && <>{camp.sourceUrl && (whop ? <Btn onClick={() => open('whop', camp.id)}>Open the campaign</Btn> : <a className="btn" href={camp.sourceUrl} target="_blank" rel="noreferrer">Open the campaign</a>)}<Btn onClick={() => act('post.submitted', { id: p.id }, 'Marked submitted')}>Mark submitted</Btn></>}</div>;
   return <div className="stack tight">
     {p.status === 'failed' && p.failNote && <p className="small">{p.failNote}</p>}
     {p.status === 'posting' && <p className="small">Look at the channel first. If it's there, paste the link. If not, try again.</p>}

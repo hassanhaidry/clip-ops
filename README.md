@@ -54,7 +54,7 @@ At that time the Mac has to be awake, with the Claude app and that channel's Chr
 ## Good to know
 
 - YouTube, TikTok and Instagram restrict automated use. Posting this way is your call and your risk. Claude only posts clips you approved, and stops at any warning.
-- TikTok and Instagram are posted by you for now, and so is submitting the link.
+- TikTok and Instagram are posted by you for now. Claude can submit links on Content Rewards once you turn it on under Accounts.
 - Never put passwords in the app. It doesn't need them.
 
 ## More

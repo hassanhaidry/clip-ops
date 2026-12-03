@@ -29,7 +29,23 @@ export interface Post {
   platformViews: number | null; crViews: number | null; paidUsd: number; route?: Route | null; failNote?: string | null; reviewNote?: string | null;
   dueAt?: number | null;   // the time you picked
 }
-export interface World { campaigns: Campaign[]; accounts: Account[]; clips: Clip[]; posts: Post[]; devices?: Device[]; videos?: ChannelVideo[] }
+/** Where links are submitted. `auto` is your go-ahead for Claude to tick the requirements box and submit clips you approved. */
+export interface Whop { chromeName: string | null; chromeProfile: string | null; user: string | null; auto: boolean; linked: { platform: Platform; handle: string }[]; seenAt: number | null }
+export interface World { campaigns: Campaign[]; accounts: Account[]; clips: Clip[]; posts: Post[]; devices?: Device[]; videos?: ChannelVideo[]; whop?: Whop | null }
+
+const bare = (h: string) => h.trim().replace(/^@/, '').toLowerCase();
+/** Is this channel linked on Content Rewards? null = Claude hasn't looked yet. */
+export function linkedOnWhop(a: Pick<Account, 'platform' | 'handle'>, w: World): boolean | null {
+  return w.whop?.seenAt ? w.whop.linked.some(x => x.platform === a.platform && bare(x.handle) === bare(a.handle)) : null;
+}
+/** Why Claude can't submit this post's link, or null when it can. */
+export function submitBlocker(a: Account, camp: Campaign, w: World): string | null {
+  if (!w.whop?.auto) return 'Claude isn\'t allowed to submit links yet. Turn it on under Accounts.';
+  if (!w.whop.chromeProfile) return 'Set the Chrome profile for Content Rewards under Accounts.';
+  if (!/^https:\/\/(www\.)?contentrewards\.com\/c\/campaigns\//.test(camp.sourceUrl ?? '')) return `Add the Content Rewards link to ${camp.name}.`;
+  if (linkedOnWhop(a, w) === false) return `${a.handle} isn't linked on Content Rewards. Link it in their settings.`;
+  return null;
+}
 
 export const MIN = 60_000;
 export const HOUR = 60 * MIN;

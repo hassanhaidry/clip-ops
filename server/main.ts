@@ -28,7 +28,7 @@ async function next(clipId: number, timed = false) {
   const w = store.world((await machine()).devices), s = w.clips.some(c => c.id === clipId) ? L.nextRunStep(w, clipId, Date.now(), timed) : null; if (!s) return { do: 'nothing', why: 'Nothing is ready for Claude on this clip. A post with a time waits for it.' };
   const clip = w.clips.find(c => c.id === clipId)!, camp = w.campaigns.find(c => c.id === clip.campaignId)!, a = w.accounts.find(x => x.id === s.post.accountId)!;
   const row = store.one('SELECT c.file_path, a.connection_ref FROM clips c, accounts a WHERE c.id=? AND a.id=?', clipId, a.id)!;
-  return { do: s.do, postId: s.post.id, route: s.post.route, url: s.post.url, title: clip.title, postTitle: L.postTitle(clip), copyOnChannel: L.copiesOn(clip, a.id, w)[0] ?? null, dueAt: s.post.dueAt ? new Date(s.post.dueAt).toString() : null, caption: clip.caption, file: row.file_path, campaign: camp.name, campaignUrl: camp.sourceUrl, account: { platform: a.platform, handle: a.handle, chromeName: a.chromeName, chromeProfile: a.chromeProfile, channelRef: a.channelRef, connectionRef: row.connection_ref }, minutesLeft: L.submitWindow(s.post, camp, Date.now())?.minutesLeft };
+  return { do: s.do, postId: s.post.id, route: s.post.route, url: s.post.url, title: clip.title, postTitle: L.postTitle(clip), copyOnChannel: L.copiesOn(clip, a.id, w)[0] ?? null, dueAt: s.post.dueAt ? new Date(s.post.dueAt).toString() : null, caption: clip.caption, file: row.file_path, campaign: camp.name, campaignUrl: camp.sourceUrl, account: { platform: a.platform, handle: a.handle, chromeName: a.chromeName, chromeProfile: a.chromeProfile, channelRef: a.channelRef, connectionRef: row.connection_ref }, minutesLeft: L.submitWindow(s.post, camp, Date.now())?.minutesLeft, ...(s.do === 'submit' ? { whop: { ...w.whop, linked: L.linkedOnWhop(a, w), blocker: L.submitBlocker(a, camp, w) } } : {}) };
 }
 /** For Claude's scheduled runs: only what you approved and gave a time that has come. */
 async function due() {
@@ -56,6 +56,10 @@ async function open(what: string, id: number) {
   if (what === 'folder') return void await run('open', ['-a', 'Finder', store.folder(id)]);
   if (what === 'finder') { const r = store.one('SELECT file_path FROM clips WHERE id=?', id); if (!r?.file_path || !existsSync(r.file_path)) throw new Refused('The video file has moved or been deleted.'); return void await run('open', ['-R', r.file_path]); }
   if (what === 'channel') { const a = store.one('SELECT platform, chrome_name, chrome_profile FROM accounts WHERE id=?', id); if (!a) throw new Refused('That account doesn\'t exist.'); if (!a.chrome_profile) throw new Refused(a.chrome_name ? `Add the Profile Path for ${a.chrome_name} on the Accounts screen first, so the right channel opens.` : 'Set this account\'s Chrome profile on the Accounts screen first, so the right channel opens.'); return void await run('open', ['-na', 'Google Chrome', '--args', ...(a.chrome_profile ? [`--profile-directory=${a.chrome_profile}`] : []), UPLOAD[a.platform as L.Platform]]); }
+  if (what === 'whop') { // the campaign's page, or the place to link channels, in the Content Rewards window
+    const w = store.setting('whop'), url = id ? store.one('SELECT source_url FROM campaigns WHERE id=?', id)?.source_url : 'https://contentrewards.com/c/settings'; if (!url) throw new Refused('Add the campaign\'s link first.');
+    if (!w?.chromeProfile) throw new Refused('Set the Chrome profile for Content Rewards on the Accounts screen first.'); return void await run('open', ['-na', 'Google Chrome', '--args', `--profile-directory=${w.chromeProfile}`, url]);
+  }
   throw new Refused('Can\'t open that.');
 }
 

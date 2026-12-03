@@ -11,7 +11,7 @@ Give it a time on the Calendar and Claude posts it in your Chrome at that time. 
 |---|---|---|
 | YouTube | Claude | In your Chrome, in the profile that channel is signed in to |
 | Instagram, TikTok | You, for now | The app has the caption and video ready. Claude through iPhone Mirroring comes next |
-| Content Rewards (Whop) | You, until you've taught Claude | In your Chrome |
+| Content Rewards (Whop) | Claude, once you turn it on under Accounts | In your Chrome, in the profile you're signed in with there |
 
 **Video size:** Claude's Chrome upload takes files under 10 MB, so the app makes a smaller copy for the upload. For a 30-second clip the loss is hard to see. Your original isn't touched.
 
@@ -56,9 +56,12 @@ If a run stops halfway, it carries on from what is already saved. Nothing is pos
 - No scrolling or other activity to make an account look busy.
 - **Risk of the iPhone route:** Instagram and TikTok restrict automated use, and TikTok's terms name automated scripts. Claude working the app could count, even with you watching.
 
-## Teaching the Whop step
+## Submitting on Content Rewards
 
-Do it once with a real clip: you say what to click, Claude follows in your Chrome, and stops before the final Submit. Then it gets saved as a skill, with the campaign name and link as the only things that change.
+- Set the Chrome profile and your name there under Accounts. Turn on the Claude extension in that profile too.
+- You link each channel yourself, once, in their settings. It then counts for every campaign you've joined.
+- With the switch on, Claude pastes the link, ticks the "I've read the requirements" box and submits, for clips you approved. With it off, you get the link and a countdown.
+- Claude never joins a campaign and never adds or removes a linked channel.
 
 ## Sources
 

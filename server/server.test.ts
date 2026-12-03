@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from './store.ts';
-import { DAY, HOUR, MIN, nextRunStep } from '../logic/logic.ts';
+import { DAY, HOUR, MIN, linkedOnWhop, nextRunStep, submitBlocker } from '../logic/logic.ts';
 
 function setup() {
   const dir = mkdtempSync(join(tmpdir(), 'clipops-')), s = new Store(':memory:', () => ({ seconds: 30 }));
@@ -118,6 +118,15 @@ test('every video gets its own folder, with its text and its history beside it',
   // tidy: only finished files, and nothing is ever replaced
   assert.deepEqual(s.act('folder.tidy', { campaignId: c }).moved, [], 'still being saved'); utimesSync(join(dir, 'DEMO 08 - Other.mp4'), old, old);
   assert.deepEqual(s.act('folder.tidy', { campaignId: c }, [], Date.now() + 5 * MIN).moved, ['DEMO 08 - Other.mp4']); assert.ok(existsSync(join(dir, 'Video 08 - Other', 'DEMO 08 - Other.mp4')));
+});
+test('Content Rewards: one sign-in, linked channels, and submitting only with your go-ahead', () => {
+  const s = new Store(':memory:'), c = s.act('campaign.save', { name: 'C' }).id, yt = s.act('account.save', { platform: 'youtube', handle: '@Clips', campaignIds: [c] }).id, w = () => s.world(), why = () => submitBlocker(w().accounts[0], w().campaigns[0], w());
+  assert.equal(linkedOnWhop(w().accounts[0], w()), null); assert.match(why()!, /allowed/); assert.throws(() => s.act('whop.sync', { accounts: [] }), /sign-in/); assert.throws(() => s.act('whop.save', { auto: true }), /Profile Path/);
+  s.act('whop.save', { user: '@me', chromeName: 'Work', chromeProfile: '/Users/x/Chrome/Profile 4' }); assert.deepEqual([w().whop!.user, w().whop!.chromeProfile, w().whop!.auto], ['me', 'Profile 4', false]); assert.throws(() => s.act('whop.save', { chromeProfile: '--bad' }), /isn't a Profile Path/);
+  s.act('whop.save', { auto: true }); assert.equal(w().whop!.chromeName, 'Work'); assert.match(why()!, /Content Rewards link/);
+  s.act('campaign.save', { id: c, sourceUrl: 'https://contentrewards.com/c/campaigns/abc' }); assert.equal(why(), null, 'not looked at yet: the form itself checks');
+  s.act('whop.sync', { accounts: [{ platform: 'tiktok', handle: '@clips' }] }); assert.match(why()!, /isn't linked/); s.act('whop.sync', { accounts: [{ platform: 'youtube', handle: 'clips' }] }); assert.equal(why(), null);
+  assert.throws(() => s.act('whop.sync', { accounts: [{ platform: 'whop', handle: 'x' }] }), /platform/); s.act('whop.save', { user: 'other' }); assert.equal(linkedOnWhop(w().accounts[0], w()), null); assert.equal(yt, 1);
 });
 test('new videos go to review by themselves, old and posted ones do not', () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'clipops-'))), s = new Store(':memory:', () => ({ seconds: 30 })), put = (f: string, t = 'x') => writeFileSync(join(dir, f), t), later = () => Date.now() + 3 * MIN, clips = () => s.world().clips.map(c => [c.title, c.status, c.caption]);

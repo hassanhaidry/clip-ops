@@ -63,7 +63,7 @@ export class Store {
     const last = (src: string) => new Map(this.all(`SELECT post_id, views FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY post_id ORDER BY taken_at DESC, id DESC) n FROM view_snapshots WHERE source = ?) WHERE n = 1`, src).map(r => [r.post_id, r.views]));
     const pv = last('platform'), cv = last('content_rewards'), paid = new Map(this.all('SELECT post_id, SUM(net_usd) s FROM payouts GROUP BY post_id').map(r => [r.post_id, r.s]));
     return {
-      devices,
+      devices, whop: this.setting('whop'),
       campaigns: this.all('SELECT * FROM campaigns ORDER BY id').map(c => ({ id: c.id, name: c.name, payModel: c.pay_model, rateUsd: c.rate_usd ?? 0, minViews: c.min_views, maxPayUsd: c.max_pay_usd, feePct: c.fee_pct,
         submitWithinMin: c.submit_within_min, status: c.status, sourceUrl: c.source_url, briefText: c.brief_text, folder: c.folder, captionTemplate: c.caption_template, multiChannel: !!c.multi_channel,
         rules: rules.filter(r => r.campaign_id === c.id).map(r => ({ id: r.id, kind: r.kind, text: r.text, confirmed: !!r.confirmed, auto: r.auto })) })),
@@ -189,8 +189,7 @@ export class Store {
       if (p.id) { const old = need(w.accounts, p.id, 'account'); p = { ...old, ...(p.chromeName !== undefined && p.chromeName !== old.chromeName ? { chromeProfile: null } : {}), ...p }; } // a new profile name doesn't keep the old one's path
       const handle = String(p.handle ?? '').trim(); if (!handle) no('Add the account name.');
       if (!(p.platform in HOSTS)) no('Pick a platform.');
-      const name = String(p.chromeName ?? '').trim() || null; let dir = String(p.chromeProfile ?? '').trim().replace(/\/+$/, '').split('/').pop() || null; // the whole Profile Path is fine too
-      if (dir && !/^(Default|Profile \d+)$/.test(dir)) no('That isn\'t a Profile Path. It ends in "Default" or "Profile" and a number.');
+      const name = String(p.chromeName ?? '').trim() || null; let dir = profileDir(p.chromeProfile);
       if (name && dir) this.run('UPDATE accounts SET chrome_profile=? WHERE chrome_name=?', dir, name); // one profile, one folder, for every account in it
       if (name && !dir) dir = w.accounts.find(a => a.chromeName === name && a.chromeProfile)?.chromeProfile ?? null;
       if (p.route && !L.routeOptions({ platform: p.platform, connected: true, chromeProfile: 'x' } as L.Account).some(o => o.route === p.route)) no('That platform can\'t post that way.');
@@ -202,6 +201,19 @@ export class Store {
       for (const c of p.campaignIds ?? []) this.run('INSERT INTO campaign_accounts(campaign_id, account_id) VALUES(?,?)', c, id);
       const saved = this.world().accounts.find(x => x.id === Number(id)); if (p.route && saved) this.run("UPDATE posts SET route=? WHERE account_id=? AND status='queued'", L.routeFor(saved, w.devices), id); // waiting posts follow the new choice
       return { id };
+    },
+    /** The Content Rewards sign-in. `auto` is the user's own go-ahead, so only set it when they said so. */
+    'whop.save': (p, w) => {
+      const old = w.whop ?? { chromeName: null, chromeProfile: null, user: null, auto: false, linked: [], seenAt: null }, txt = (k: 'chromeName' | 'user') => p[k] === undefined ? old[k] : String(p[k] ?? '').trim() || null;
+      const next = { ...old, chromeName: txt('chromeName'), user: txt('user')?.replace(/^@/, '') ?? null, chromeProfile: p.chromeProfile === undefined ? old.chromeProfile : profileDir(p.chromeProfile), auto: p.auto === undefined ? old.auto : p.auto === true };
+      if (next.auto && !next.chromeProfile) no('Add the Profile Path first, so Claude opens the right Chrome window.');
+      this.save('whop', next.user !== old.user ? { ...next, linked: [], seenAt: null } : next); // another account has other channels
+    },
+    /** The channels linked on Content Rewards (Settings, Accounts), read by Claude. Replaces what was saved. */
+    'whop.sync': (p, w, now) => {
+      if (!w.whop) no('Add your Content Rewards sign-in first.'); if (!Array.isArray(p.accounts)) no('Send the whole list of linked accounts.');
+      for (const a of p.accounts) if (!(a?.platform in HOSTS) || !String(a.handle ?? '').trim()) no('Each linked account needs a platform and a name.');
+      this.save('whop', { ...w.whop, linked: p.accounts.map((a: any) => ({ platform: a.platform, handle: String(a.handle).trim() })), seenAt: now });
     },
     'account.connect': (p, w) => { need(w.accounts, p.id, 'account'); this.run('UPDATE accounts SET connection_ref=? WHERE id=?', p.connectionRef || null, p.id); },
     /** Everything on a channel right now, read by Claude. Replaces what was saved for it, but keeps file names it already knew. */
@@ -289,6 +301,11 @@ export class Store {
     'payout.undo_last': p => { this.run('DELETE FROM payouts WHERE id = (SELECT MAX(id) FROM payouts WHERE post_id = ?)', p.id); },
     'box.status': (p, _w, now) => { this.save('box', { up: !!p.up, credits: Number(p.credits) || 0, at: now }); },
   };
+}
+/** The folder name of a Chrome profile. The whole Profile Path is fine too. */
+function profileDir(v: unknown): string | null {
+  const dir = String(v ?? '').trim().replace(/\/+$/, '').split('/').pop() || null;
+  if (dir && !/^(Default|Profile \d+)$/.test(dir)) no('That isn\'t a Profile Path. It ends in "Default" or "Profile" and a number.'); return dir;
 }
 function need<T extends { id: number }>(list: T[], id: any, what: string): T { const x = list.find(i => i.id === Number(id)); if (!x) throw new Refused(`That ${what} doesn't exist.`); return x; }
 function postLink(link: unknown, platform: L.Platform): string {

@@ -10,7 +10,7 @@ const HELP: Record<string, { title: string; steps: [string, string][] }> = {
   calendar: { title: 'When each clip goes out', steps: [['Pick a clip', 'Approved clips without a time wait at the top.'], ['Pick an empty time', 'Or choose “Pick my own time”. Click a clip that has a time to change it.'], ['Claude posts it', 'Keep your Mac awake and the channel\'s Chrome window open at that time.']] },
   campaigns: { title: 'What each campaign wants and pays', steps: [['Add a campaign', 'Paste its link and the whole brief.'], ['Get the rules in', 'Ask Claude to read the brief, or type the rules yourself.'], ['Confirm them', 'Every clip is checked against these rules. None can be approved until you confirm.']] },
   numbers: { title: 'Their count against yours', steps: [['Enter the views', 'Open a submitted clip. Type the platform\'s views and what Content Rewards counted.'], ['Look for amber', 'It marks posts where the two counts are more than 10% apart.'], ['Add each payment', 'Compare what you expected with what reached you.']] },
-  accounts: { title: 'The channels you post to', steps: [['Add each channel', 'Just its name and campaigns. Never a password.'], ['Set its Chrome profile', 'So “Open YouTube” opens the window where that channel is signed in.'], ['Choose who posts', 'Claude can post to YouTube once the Chrome profile is set.']] },
+  accounts: { title: 'The channels you post to', steps: [['Add each channel', 'Just its name and campaigns. Never a password.'], ['Set its Chrome profile', 'So “Open YouTube” opens the window where that channel is signed in.'], ['Set up Content Rewards', 'Give its Chrome profile, link your channels there, and choose if Claude submits.']] },
   review: { title: 'Check it, then send it', steps: [['Watch it', 'Mark each rule that looks fine. The caption is checked for you.'], ['Pick channels and a time', 'Untick any channel that shouldn\'t get it.'], ['Approve', 'Claude posts only what you approved. The caption is locked after this.']] },
   posting: { title: 'Post it, then submit the link', steps: [['Give it a time', 'Claude posts it in your Chrome at that time.'], ['Or post it yourself', 'Paste the link and say when, so the countdown is right.'], ['Submit on Whop', 'Copy the link, add it to the campaign, then mark it submitted.']] },
 };
@@ -38,7 +38,7 @@ export function firstRun(w: L.World): Step[] {
     { title: 'Bring in a finished video', text: `Pick one from the ${name ?? 'campaign'} folder, or ask Claude to make one.`, done: w.clips.some(c => c.hasFile) || w.posts.length > 0, button: 'Add a clip', to: 'clips/add', say: `Make one ${name ? name + ' ' : ''}clip and add it to Clip Ops` },
     { title: 'Approve it for your channels', text: 'Watch it, check the rules, then pick where and when it goes out.', done: w.posts.length > 0, button: 'Review the clip', to: at },
     { title: 'Give it a time', text: 'Claude posts it then. The 30-minute countdown starts at that moment.', done: some(p => p.postedAt || p.dueAt), button: 'Open the calendar', to: 'calendar' },
-    { title: 'Submit the link on Whop', text: 'Add it to the right campaign, then mark it submitted here.', done: some(p => p.submittedAt), button: 'Open the clip', to: at },
+    { title: 'Submit the link on Whop', text: w.whop?.auto ? 'Claude does this right after posting. Or add it yourself and mark it submitted here.' : 'Add it to the right campaign, then mark it submitted here.', done: some(p => p.submittedAt), button: 'Open the clip', to: at },
     { title: 'Record its views', text: 'Type what the platform shows and what Content Rewards counted.', done: some(p => p.platformViews != null || p.crViews != null), button: 'Open the clip', to: at },
   ];
 }
@@ -52,7 +52,7 @@ export function Guide() {
     { t: 'Make', you: 'Say how many clips you want.', claude: 'Makes them in your style and adds them here.' },
     { t: 'Approve', you: 'Watch each one. Pick its channels and time.', claude: 'Waits. It won\'t post a clip you haven\'t approved.' },
     { t: 'Post', you: 'Post to TikTok and Instagram for now.', claude: 'Posts to YouTube in your Chrome at that time.', note: on ? undefined : 'Needs the Chrome profile' },
-    { t: 'Submit', you: 'Add the link on Whop within the time limit.', claude: 'Takes this over once you\'ve shown it how.', note: 'Not taught yet' },
+    { t: 'Submit', you: w.whop?.auto ? 'Link each new channel on Content Rewards.' : 'Add the link on Whop within the time limit.', claude: w.whop?.auto ? 'Submits the link as soon as the clip is public.' : 'Takes this over once you turn it on.', note: w.whop?.auto ? undefined : 'Turn it on under Accounts' },
     { t: 'Get paid', you: 'Copy views and payments from Content Rewards.', claude: 'Fills them in if you paste them in the chat.' },
   ];
   const say = [`Make 3 ${name ? name + ' ' : ''}clips and add them to Clip Ops`, 'Read the brief for my new campaign in Clip Ops and fill in its rules', 'Post what I approved', 'Look at my YouTube channel and update Clip Ops', 'Here are my Content Rewards numbers, update Clip Ops'];

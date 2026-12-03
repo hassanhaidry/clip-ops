@@ -50,7 +50,7 @@ In each campaign, set **Folder with finished videos**. New videos go in there, a
 
 In a Claude chat opened in this folder, say "Set up my Clip Ops runs". A run starts every 2 hours and watches your calendar. About 10 minutes before a clip's time it uploads the video as private, then makes it public on time.
 
-At that time the Mac has to be awake, with the Claude app and that channel's Chrome window open. Runs use your Claude plan's limits. Try one clip while you watch before you rely on it.
+The app keeps the Mac from falling asleep while posts are due in the next 24 hours. Keep the lid open and the Mac plugged in, with the Claude app and that channel's Chrome window open. Runs use your Claude plan's limits. Try one clip while you watch before you rely on it.
 
 ## Good to know
 

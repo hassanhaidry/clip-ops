@@ -1,6 +1,6 @@
 // Local server: only this Mac can reach it.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { copyFileSync, createReadStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, statfsSync, utimesSync } from 'node:fs';
 import { basename, extname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -18,8 +18,19 @@ function ping() {
   for (const p of w.posts) if (p.status === 'posted' && !p.submittedAt && p.failNote) tell(`${p.id}:submit:${p.failNote}`, `Not submitted yet: ${w.clips.find(c => c.id === p.clipId)!.title}`, p.failNote);
   if (keys.join() !== old.join()) store.remember('pinged', keys);
 }
+/** Stops the Mac from falling asleep by itself while posts are coming. The screen can be off and locked. A closed lid still sleeps.
+ *  It runs on its own, so it holds even if this app stops. Not for test copies. */
+async function stayAwake() {
+  if (process.env.CLIPOPS_DATA) return;
+  const until = L.awakeUntil(store.world(), Date.now()), old: { pid: number; until: number } | null = store.setting('awake');
+  const alive = !!old && await run('ps', ['-p', String(old.pid), '-o', 'comm=']).then(r => /caffeinate$/.test(r.stdout.trim()), () => false); if (alive ? old!.until === until : !until) return;
+  if (alive) process.kill(old!.pid);
+  if (!until) return store.remember('awake', null);
+  const p = spawn('/usr/bin/caffeinate', ['-i', '-t', String(Math.ceil((until - Date.now()) / 1000))], { detached: true, stdio: 'ignore' }); p.on('error', e => console.error('The Mac could not be kept awake.', e)); p.unref(); if (p.pid) store.remember('awake', { pid: p.pid, until });
+}
+let checking = Promise.resolve(); const awake = () => { checking = checking.then(stayAwake).catch(e => console.error('The Mac could not be kept awake.', e)); };
 /** The text files beside the videos. If a folder can't be written, the app still works. */
-function records() { try { store.intake(); store.records(); } catch (e) { console.error('The campaign folder could not be updated.', e); } try { ping(); } catch (e) { console.error('The notification could not be sent.', e); } }
+function records() { try { store.intake(); store.records(); } catch (e) { console.error('The campaign folder could not be updated.', e); } try { ping(); } catch (e) { console.error('The notification could not be sent.', e); } awake(); }
 store.backup(); records(); setInterval(() => store.backup(), L.HOUR).unref(); setInterval(records, L.MIN).unref();
 
 let cache: { at: number; v: any } | null = null;
@@ -29,7 +40,7 @@ async function machine() {
   const d = statfsSync(ROOT), devices: L.Device[] = [{ id: 1, kind: 'iphone', name: 'iPhone', ready: iphone }, { id: 2, kind: 'ipad', name: 'iPad', ready: true }, { id: 3, kind: 'mac_chrome', name: 'Chrome on this Mac', ready: chrome }];
   const v = { devices, mac: { onBattery: batt, freeGb: Math.floor(d.bavail * d.bsize / 1e9), rendering } }; cache = { at: Date.now(), v }; return v;
 }
-async function state() { const m = await machine(); return { world: store.world(m.devices), snapshots: store.snapshots(), mac: m.mac, box: store.setting('box'), times: store.times(), runs: store.setting('runs') }; }
+async function state() { const m = await machine(); return { world: store.world(m.devices), snapshots: store.snapshots(), mac: m.mac, box: store.setting('box'), times: store.times(), runs: store.setting('runs'), awake: store.setting('awake')?.until ?? null }; }
 
 /** What Claude needs to carry out the next step for a clip. */
 async function next(clipId: number, timed = false) {

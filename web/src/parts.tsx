@@ -1,7 +1,7 @@
 import { createContext, useContext, useState, type ReactNode } from 'react';
 import * as L from '../../logic/logic.ts';
 
-export interface State { world: L.World; snapshots: L.Snapshot[]; mac: L.Machines['mac']; box: { up: boolean; credits: number; at: number } | null; times: string[]; runs: string[] | null }
+export interface State { world: L.World; snapshots: L.Snapshot[]; mac: L.Machines['mac']; box: { up: boolean; credits: number; at: number } | null; times: string[]; runs: string[] | null; awake: number | null }
 export interface Ctx { s: State; now: number; act: (action: string, data?: object, done?: string) => Promise<any>; open: (what: string, id?: number) => void; go: (screen: string) => void; clip: (id: number | null) => void; toast: (m: string) => void }
 export const C = createContext<Ctx>(null!);
 export const useApp = () => useContext(C);

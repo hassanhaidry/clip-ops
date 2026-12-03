@@ -146,6 +146,12 @@ export function slotAt(now: number, daysAhead: number, time: string): number {
   const d = new Date(now), [h, m] = time.split(':').map(Number); return new Date(d.getFullYear(), d.getMonth(), d.getDate() + daysAhead, h, m).getTime();
 }
 
+/** How long the Mac has to stay awake: until Claude's last post in the next 24 hours, plus time to be late and to submit. null = nothing to wait for. */
+export function awakeUntil(w: World, now: number): number | null {
+  const at = w.posts.filter(p => (p.status === 'queued' || p.status === 'posting') && p.route !== 'manual' && p.dueAt != null && p.dueAt < now + DAY && now < p.dueAt + (LIMITS.lateMin + 30) * MIN && !(p.status === 'queued' && liveCopy(w.clips.find(c => c.id === p.clipId)!, p.accountId, w))).map(p => p.dueAt!);
+  return at.length ? Math.max(...at) + (LIMITS.lateMin + 30) * MIN : null;
+}
+
 // ---------- Posting ----------
 
 export type Route = 'chrome' | 'api' | 'draft' | 'iphone' | 'manual';

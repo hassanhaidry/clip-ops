@@ -143,3 +143,7 @@ test('free times skip the past and what is taken on that channel', () => {
   const n = new Date(2026, 11, 4, 13).getTime(), at = (d: number, h: number) => new Date(2026, 11, 4 + d, h).getTime(), w: L.World = { campaigns: [], accounts: [], clips: [], posts: [post({ dueAt: at(0, 17) })] };
   assert.deepEqual(L.freeSlots(['12:00', '17:00'], w, [1], n, 2), [at(1, 12), at(1, 17)]); assert.deepEqual(L.freeSlots(['12:00', '17:00'], w, [2], n, 1), [at(0, 17)]);
 });
+test('the Mac stays awake until the last post of the next day', () => {
+  const q = (h: number, o = {}) => post({ id: h, accountId: h, status: 'queued', postedAt: null, url: null, route: 'chrome', dueAt: now + h * L.HOUR, ...o }), w = (...posts: L.Post[]) => ({ campaigns: [camp()], accounts: [], clips: [clip()], posts }), h = (...p: L.Post[]) => { const t = L.awakeUntil(w(...p), now); return t && (t - now) / L.HOUR; };
+  assert.deepEqual([h(), h(q(2), q(5), q(30)), h(q(3, { route: 'manual' })), h(q(-2)), h(q(1, { status: 'failed' }))], [null, 6.5, null, null, null]);
+});

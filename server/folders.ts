@@ -37,6 +37,12 @@ export function readNotes(file: string): { title?: string; description?: string 
   const text = readFileSync(notesFor(file), 'utf8').replace(/\r/g, '').slice(0, 20000), part = (h: string) => text.match(new RegExp(`^## ${h}[ \\t]*\\n([\\s\\S]*?)(?=^## |$(?![\\s\\S]))`, 'mi'))?.[1].trim() || undefined;
   return { title: part('Title')?.replace(/\s*\n\s*/g, ' '), description: part('Description') };
 }
+/** Notes that were saved after their video already moved. Reads them and puts them with it. */
+export function lateNotes(root: string, file: string) {
+  const at = join(root, basename(notesFor(file))), to = notesFor(file); if (dirname(file) === root || !existsSync(at)) return null;
+  const n = readNotes(join(root, basename(file))); if (existsSync(to)) { mkdirSync(join(dirname(to), 'Old versions'), { recursive: true }); renameSync(to, join(dirname(to), 'Old versions', `${bare(to)} (until ${Date.now()}).md`)); }
+  renameSync(at, to); return n;
+}
 
 // ---------- The records ----------
 

@@ -119,3 +119,19 @@ test('every video gets its own folder, with its text and its history beside it',
   assert.deepEqual(s.act('folder.tidy', { campaignId: c }).moved, [], 'still being saved'); utimesSync(join(dir, 'DEMO 08 - Other.mp4'), old, old);
   assert.deepEqual(s.act('folder.tidy', { campaignId: c }, [], Date.now() + 5 * MIN).moved, ['DEMO 08 - Other.mp4']); assert.ok(existsSync(join(dir, 'Video 08 - Other', 'DEMO 08 - Other.mp4')));
 });
+test('new videos go to review by themselves, old and posted ones do not', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'clipops-'))), s = new Store(':memory:', () => ({ seconds: 30 })), put = (f: string, t = 'x') => writeFileSync(join(dir, f), t), later = () => Date.now() + 3 * MIN, clips = () => s.world().clips.map(c => [c.title, c.status, c.caption]);
+  const c = s.act('campaign.save', { name: 'C', folder: dir, captionTemplate: '{title}' }).id, yt = s.act('account.save', { platform: 'youtube', handle: '@y', campaignIds: [c] }).id; s.run("UPDATE campaigns SET created_at='2026-01-01 00:00:00'");
+  put('DEMO 01 - Old.mp4'); utimesSync(join(dir, 'DEMO 01 - Old.mp4'), new Date('2025-01-01'), new Date('2025-01-01')); put('DEMO 02 - Posted.mp4'); put('DEMO 03 - New.mp4');
+  s.act('channel.sync', { id: yt, videos: [{ videoId: 'abc', file: 'DEMO 02 - Posted.mp4', title: 'T', privacy: 'public' }] });
+  assert.deepEqual(s.intake(later()), [], 'the campaign is still a draft'); s.act('rule.save', { campaignId: c, kind: 'must', text: 'x' }); s.act('rules.confirm', { campaignId: c });
+  assert.deepEqual(s.intake(), [], 'still being saved'); assert.deepEqual(s.intake(later()), ['DEMO 03 - New.mp4']); assert.deepEqual(s.intake(later()), []); assert.deepEqual(clips(), [['DEMO 03 - New', 'review', 'New']]);
+  put('DEMO 03 - New.md', '## Title\nT\n## Description\nLate words'); s.intake(later()); assert.deepEqual(clips(), [['DEMO 03 - New', 'review', 'Late words']]); assert.ok(!existsSync(join(dir, 'DEMO 03 - New.md')));
+  put('DEMO 03 - New.mp4', 'v2'); assert.equal(s.intake(later()).length, 1); assert.equal(clips().length, 1); assert.equal(readFileSync(join(dir, 'Video 03 - New', 'DEMO 03 - New.mp4'), 'utf8'), 'v2'); assert.equal(s.world().clips[0].postTitle, 'T');
+  s.act('clip.check', { id: 1, ruleId: 'rest', result: 'pass' }); s.act('clip.approve', { id: 1, accountIds: [yt] }); put('DEMO 03 - New.mp4', 'v3'); assert.deepEqual(s.intake(later()), [], 'an approved clip is never swapped');
+});
+test('a clip added before its notes were read still gets them, unless you changed its text', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'clipops-'))), s = new Store(':memory:', () => ({ seconds: 30 })), c = s.act('campaign.save', { name: 'C', folder: dir, captionTemplate: '{title} #x' }).id; s.act('rule.save', { campaignId: c, kind: 'must', text: 'x' }); s.act('rules.confirm', { campaignId: c });
+  for (const [k, cap] of [['A', 'A #x'], ['B', 'my own words']]) { writeFileSync(join(dir, k + '.mp4'), 'x'); writeFileSync(join(dir, k + '.md'), `## Title\nT${k}\n## Description\nD${k}`); s.run("INSERT INTO clips(campaign_id,title,caption,file_path,status) VALUES(?,?,?,?,'review')", c, k, cap, join(dir, k + '.mp4')); }
+  s.intake(); assert.deepEqual(s.world().clips.map(x => [x.postTitle, x.caption]), [['TA', 'DA'], [null, 'my own words']]); assert.ok(existsSync(join(dir, 'A', 'A.mp4')) && existsSync(join(dir, 'A', 'A.md')));
+});

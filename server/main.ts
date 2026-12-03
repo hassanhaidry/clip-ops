@@ -11,8 +11,8 @@ const ROOT = resolve(import.meta.dirname, '..'), DATA = resolve(ROOT, process.en
 const run = promisify(execFile), running = (n: string) => run('pgrep', ['-x', n]).then(() => true, () => false);
 const store = new Store(DATA, file => { try { const s = Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], { encoding: 'utf8', timeout: 15000 })); return { seconds: s > 0 ? Math.round(s * 10) / 10 : null }; } catch { return { seconds: null }; } });
 /** The text files beside the videos. If a folder can't be written, the app still works. */
-function records() { try { store.records(); } catch (e) { console.error('The campaign folder could not be updated.', e); } }
-store.backup(); records(); setInterval(() => { store.backup(); records(); }, L.HOUR).unref();
+function records() { try { store.intake(); store.records(); } catch (e) { console.error('The campaign folder could not be updated.', e); } }
+store.backup(); records(); setInterval(() => store.backup(), L.HOUR).unref(); setInterval(records, L.MIN).unref();
 
 let cache: { at: number; v: any } | null = null;
 async function machine() {
@@ -53,6 +53,7 @@ async function smallCopy(clipId: number): Promise<string> {
 const UPLOAD: Record<L.Platform, string> = { youtube: 'https://www.youtube.com/upload', tiktok: 'https://www.tiktok.com/tiktokstudio/upload', instagram: 'https://www.instagram.com/' };
 async function open(what: string, id: number) {
   if (what === 'mirroring') { cache = null; return void await run('open', ['-a', 'iPhone Mirroring']); }
+  if (what === 'folder') return void await run('open', ['-a', 'Finder', store.folder(id)]);
   if (what === 'finder') { const r = store.one('SELECT file_path FROM clips WHERE id=?', id); if (!r?.file_path || !existsSync(r.file_path)) throw new Refused('The video file has moved or been deleted.'); return void await run('open', ['-R', r.file_path]); }
   if (what === 'channel') { const a = store.one('SELECT platform, chrome_name, chrome_profile FROM accounts WHERE id=?', id); if (!a) throw new Refused('That account doesn\'t exist.'); if (!a.chrome_profile) throw new Refused(a.chrome_name ? `Add the Profile Path for ${a.chrome_name} on the Accounts screen first, so the right channel opens.` : 'Set this account\'s Chrome profile on the Accounts screen first, so the right channel opens.'); return void await run('open', ['-na', 'Google Chrome', '--args', ...(a.chrome_profile ? [`--profile-directory=${a.chrome_profile}`] : []), UPLOAD[a.platform as L.Platform]]); }
   throw new Refused('Can\'t open that.');

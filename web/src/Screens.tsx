@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import * as L from '../../logic/logic.ts';
-import { Btn, Field, NAME, PLATS, Plat, Tag, clock, day, dayName, money, num, useApp, useCopy, useFind, usd } from './parts.tsx';
+import { Btn, Field, NAME, PLATS, Plat, Tag, clock, FolderLine, day, dayName, money, num, useApp, useCopy, useFind, usd } from './parts.tsx';
 import { Help, HelpButton } from './Guide.tsx';
 import { CampaignFilter, RouteSelect } from './Clips.tsx';
 
@@ -27,7 +27,7 @@ export function Campaigns({ id }: { id: number }) {
   return <><header className="head row between"><h1>Campaigns</h1><div className="row"><HelpButton id="campaigns" /><Btn main icon="plus" onClick={() => setEdit('new')}>Add a campaign</Btn></div></header><Help id="campaigns" /><div className="camps"><nav aria-label="Campaign list">{w.campaigns.map(x => <button key={x.id} className="pick" aria-pressed={x.id === c?.id && edit !== 'new'} onClick={() => pick(x.id)}><b>{x.name}</b><span className="small quiet num">{x.rateUsd ? `${usd(x.rateUsd)} ${x.payModel === 'cpm' ? 'per 1,000 views' : x.payModel === 'per_post' ? 'per post' : x.payModel}` : 'Pay not set'}</span></button>)}</nav>
     <section className="sheet stack">{edit ? <><h2>{edit === 'new' ? 'New campaign' : `Edit ${c?.name}`}</h2><Terms key={edit + c?.id} c={edit === 'edit' ? c : undefined} done={pick} /></> : c && <><div className="row between"><h2>{c.name}</h2><span className="row"><Tag tone={c.status === 'active' ? 'good' : 'soon'} icon={c.status === 'active' ? 'check' : 'ask'}>{{ active: 'Active', draft: 'Draft', paused: 'Paused', ended: 'Ended' }[c.status]}</Tag>{c.status !== 'draft' && <Btn onClick={() => act('campaign.status', { id: c.id, status: c.status === 'active' ? 'paused' : 'active' })}>{c.status === 'active' ? 'Pause' : 'Make active'}</Btn>}<Btn onClick={() => setEdit('edit')}>Edit</Btn></span></div>
       <div className="two"><div><h3>Pay</h3><dl className="pairs" style={{ marginTop: 8 }}><dt>Rate</dt><dd className="num">{usd(c.rateUsd)}</dd><dt>Minimum views</dt><dd className="num">{num(c.minViews)}</dd><dt>Most one post can earn</dt><dd className="num">{c.maxPayUsd ? usd(c.maxPayUsd) : 'No cap'}</dd><dt>Platform fee</dt><dd className="num">{c.feePct}%</dd><dt>Submit within</dt><dd className="num">{c.submitWithinMin} min</dd><dt>Same clip on several channels</dt><dd>{c.multiChannel === false ? 'No' : 'Yes'}</dd></dl></div><div className="stack"><h3>Posts to</h3>{w.accounts.filter(a => a.campaignIds.includes(c.id)).map(a => <div key={a.id}><Plat a={a} /> <span className="small quiet">{a.handle}</span></div>)}{!w.accounts.some(a => a.campaignIds.includes(c.id)) && <p className="quiet">No accounts yet.</p>}{c.sourceUrl && <a className="link" href={c.sourceUrl} target="_blank" rel="noreferrer">Open the campaign page</a>}</div></div>
-      <Rules key={c.id} c={c} />{c.briefText && <details><summary>Original brief</summary><p style={{ whiteSpace: 'pre-line', marginTop: 8 }}>{c.briefText}</p></details>}</>}</section></div></>;
+      <div className="stack tight"><h3>Videos</h3><FolderLine c={c} /></div><Rules key={c.id} c={c} />{c.briefText && <details><summary>Original brief</summary><p style={{ whiteSpace: 'pre-line', marginTop: 8 }}>{c.briefText}</p></details>}</>}</section></div></>;
 }
 
 // ---------- Numbers ----------

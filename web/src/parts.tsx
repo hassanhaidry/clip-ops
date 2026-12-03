@@ -14,6 +14,7 @@ const ICON: Record<string, string> = {
   guide: 'M12 7v14M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z',
   check: 'M20 6 9 17l-5-5', x: 'M18 6 6 18M6 6l12 12', ask: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3M12 17h.01',
   warn: 'm21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3M12 9v4M12 17h.01', copy: 'M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2ZM4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2',
+  folder: 'M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z',
   phone: 'M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM12 18h.01', plus: 'M5 12h14M12 5v14',
 };
 export const I = ({ n }: { n: string }) => <svg className="i" viewBox="0 0 24 24" aria-hidden="true"><path d={ICON[n]} /></svg>;
@@ -40,6 +41,11 @@ export function Frame({ c, size = '' }: { c: L.Clip; size?: string }) {
 export const media = (kind: 'poster' | 'video', c: L.Clip) => `/api/${kind}/${c.id}?f=${encodeURIComponent(c.file ?? '')}`;
 export const Field = ({ label, children }: { label: string; children: ReactNode }) => <label className="lab"><span className="small quiet">{label}</span>{children}</label>;
 
+/** Where a campaign's videos are on this Mac. Click it to open it in Finder. */
+export function FolderLine({ c }: { c: L.Campaign }) {
+  const { open, go } = useApp();
+  return c.folder ? <div className="row"><Btn icon="folder" onClick={() => open('folder', c.id)}>Open folder</Btn><span className="small quiet" style={{ overflowWrap: 'anywhere', flex: 1, minWidth: 180 }}>{c.folder}</span></div> : <p className="small quiet">No folder set. <button className="link" onClick={() => go('campaigns/' + c.id)}>Set it on Campaigns</button></p>;
+}
 export function useFind() { const { s: { world: w } } = useApp(); return { clipOf: (p: L.Post) => w.clips.find(c => c.id === p.clipId)!, campOf: (c: L.Clip) => w.campaigns.find(x => x.id === c.campaignId)!, accOf: (p: L.Post) => w.accounts.find(a => a.id === p.accountId)! }; }
 /** What a date and time box wants: this Mac's own clock, not UTC. */
 const boxTime = (t: number) => new Date(t - new Date(t).getTimezoneOffset() * L.MIN).toISOString().slice(0, 16);

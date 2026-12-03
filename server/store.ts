@@ -100,6 +100,35 @@ export class Store {
     if (this.one('SELECT 1 FROM clips WHERE file_path IN (?, ?)', real, F.homeFor(root, real))) no('That video is already a clip.');
     return { root, file: real };
   }
+  /** Where a campaign's videos are, for opening it in Finder. */
+  folder(campaignId: number) { return this.root(campaignId) ?? no('That campaign\'s folder isn\'t set, or it isn\'t there any more.'); }
+  /** Moves a loose video into its own folder. A clip still in review, with its text untouched, takes the notes beside it. */
+  private moveHome(root: string, f: string) {
+    const r = this.one('SELECT * FROM clips WHERE file_path = ?', f), n = F.readNotes(f), undo = F.moveIn(root, f);
+    try {
+      if (r) this.run('UPDATE clips SET file_path=? WHERE id=?', F.homeFor(root, f), r.id);
+      if (r?.status === 'review' && !r.post_title && r.caption === caption(this.world().campaigns.find(c => c.id === r.campaign_id)!, r.title)) { this.run('UPDATE clips SET caption=?, post_title=? WHERE id=?', n.description ?? r.caption, n.title?.slice(0, 100) ?? null, r.id); this.recheck(r.id); }
+    } catch (e) { undo(); throw e; }
+    return undo;
+  }
+  /** Puts newly finished videos in Your review. Older videos, and ones already on a channel, are left for you to add. */
+  intake(now = Date.now()) {
+    const added: string[] = [], quiet = (f: () => void) => { try { f(); } catch (e) { if (!(e instanceof Refused)) throw e; } };
+    for (const c of this.all("SELECT id, created_at FROM campaigns WHERE status = 'active'")) {
+      const root = this.root(c.id); if (!root) continue;
+      for (const f of F.loose(root)) {
+        const st = statSync(f), w = this.world(), name = basename(f); if (now - Math.max(st.mtimeMs, st.ctimeMs) < 2 * L.MIN || st.mtimeMs < toMs(c.created_at)! || realpathSync(f) !== f) continue;
+        if (this.one('SELECT 1 FROM clips WHERE file_path = ?', f) || w.accounts.some(a => L.liveCopy({ file: name } as L.Clip, a.id, w))) continue;
+        const old = w.clips.find(x => x.campaignId === c.id && (x.file === name || (!x.hasFile && x.title === F.bare(f)))); if (old && ['approved', 'rejected'].includes(old.status)) continue;
+        quiet(() => { if (old?.status === 'review') this.act('clip.move', { id: old.id, to: 'editing' }, [], now); this.act('clip.file', { campaignId: c.id, id: old?.id, file: name }, [], now); added.push(name); });
+      }
+      for (const r of this.all("SELECT id, file_path FROM clips WHERE campaign_id = ? AND status = 'review' AND file_path IS NOT NULL", c.id)) if (dirname(r.file_path) === root && existsSync(r.file_path)) this.moveHome(root, r.file_path);
+      for (const r of this.all("SELECT id, file_path, caption, post_title FROM clips WHERE campaign_id = ? AND status = 'review' AND file_path IS NOT NULL", c.id)) {
+        const n = F.lateNotes(root, r.file_path); if (n) { this.run('UPDATE clips SET caption=?, post_title=? WHERE id=?', n.description ?? r.caption, n.title?.slice(0, 100) ?? r.post_title, r.id); this.recheck(r.id); }
+      }
+    }
+    return added;
+  }
   /** Writes README.md and every details.md, and finds videos whose folder was renamed in Finder. */
   records(now = Date.now()) {
     for (const c of this.all('SELECT id FROM campaigns')) {
@@ -213,7 +242,7 @@ export class Store {
     /** Gives every loose video in the campaign folder its own folder. Leaves ones still being saved. */
     'folder.tidy': (p, w, now) => {
       const c = need(w.campaigns, p.campaignId, 'campaign'), root = this.root(c.id) ?? no('Set the folder for this campaign first.'), undo: (() => void)[] = [], moved: string[] = [];
-      try { for (const f of F.loose(root)) { const to = F.homeFor(root, f); if (now - statSync(f).mtimeMs < 2 * L.MIN || now - statSync(f).ctimeMs < 2 * L.MIN || realpathSync(f) !== f || existsSync(to)) continue; undo.push(F.moveIn(root, f)); this.run('UPDATE clips SET file_path=? WHERE file_path=?', to, f); moved.push(basename(f)); } }
+      try { for (const f of F.loose(root)) { const to = F.homeFor(root, f); if (now - statSync(f).mtimeMs < 2 * L.MIN || now - statSync(f).ctimeMs < 2 * L.MIN || realpathSync(f) !== f || existsSync(to)) continue; undo.push(this.moveHome(root, f)); moved.push(basename(f)); } }
       catch (e) { undo.reverse().forEach(u => u()); throw e; }
       return { moved };
     },

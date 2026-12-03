@@ -34,7 +34,7 @@ YouTube uses the clip's own title when it has one. Otherwise it's the clip name 
 
 ## The campaign folder
 
-One folder per campaign, and one inside it for every video, such as `Video 02 - My Best Clip`. A new video lands loose in the campaign folder and moves into its own when it's added to the app. `details.md` beside it has the title, the description and every place it was posted, with the date, time, channel and link. `README.md` in the campaign folder lists them all, so anyone who opens the folder knows what's what. The app writes these files after every change and never touches one it didn't write. An older version of a video moves to `Old versions`. Nothing is deleted.
+One folder per campaign, and one inside it for every video, such as `Video 02 - My Best Clip`. Save a new video loose in the campaign folder. About 2 minutes after it's finished saving, it goes to Your review and moves into its own folder. Videos older than the campaign, or already on a channel, wait until you add them. A new version of a clip still in review replaces it. `details.md` beside it has the title, the description and every place it was posted, with the date, time, channel and link. `README.md` in the campaign folder lists them all, so anyone who opens the folder knows what's what. The app writes these files after every change and never touches one it didn't write. An older version of a video moves to `Old versions`. Nothing is deleted.
 
 ## Where an approved clip goes
 

@@ -18,7 +18,7 @@ npm run -s cli -- do <action> '<json>'        every action is listed in server/s
 
 **"Read the brief"**: take `briefText` from the campaign, save the pay terms with `campaign.save {id, ...}` and each requirement with `rule.save`. Never run `rules.confirm`: the user confirms.
 
-**"Make clips"**: use the user's own clip-making skill if there is one. Save the finished video loose in the campaign folder, with `same name.md` beside it holding `## Title` (for YouTube) and `## Description`. Then `clip.file {campaignId, file}`, which reads both and moves them into the video's own folder.
+**"Make clips"**: use the user's own clip-making skill if there is one. Save the finished video loose in the campaign folder, with `same name.md` beside it holding `## Title` (for YouTube) and `## Description`. The app puts it in the user's review within a few minutes, with that title and description, and moves it into its own folder. `clip.file {campaignId, file}` does it at once.
 
 **The campaign folder**: the app writes `README.md` there and `details.md` in each video's folder after every change. Don't edit them, change things through the app. `folder.tidy {campaignId}` sorts videos that are still loose. Never rename a video file: its name is how duplicates are found.
 

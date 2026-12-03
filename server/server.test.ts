@@ -144,3 +144,21 @@ test('a clip added before its notes were read still gets them, unless you change
   for (const [k, cap] of [['A', 'A #x'], ['B', 'my own words']]) { writeFileSync(join(dir, k + '.mp4'), 'x'); writeFileSync(join(dir, k + '.md'), `## Title\nT${k}\n## Description\nD${k}`); s.run("INSERT INTO clips(campaign_id,title,caption,file_path,status) VALUES(?,?,?,?,'review')", c, k, cap, join(dir, k + '.mp4')); }
   s.intake(); assert.deepEqual(s.world().clips.map(x => [x.postTitle, x.caption]), [['TA', 'DA'], [null, 'my own words']]); assert.ok(existsSync(join(dir, 'A', 'A.mp4')) && existsSync(join(dir, 'A', 'A.md')));
 });
+test('a clip shows its chat while it is made, and the finished video lands on it', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'clipops-'))), s = new Store(':memory:', () => ({ seconds: 30 })), c = s.act('campaign.save', { name: 'C', folder: dir, captionTemplate: '{title}' }).id, clip = () => s.world().clips[0];
+  s.act('rule.save', { campaignId: c, kind: 'must', text: 'x' }); s.act('rules.confirm', { campaignId: c });
+  const id = s.act('clip.start', { campaignId: c, title: 'Demo 04 - Working title', chat: 'local_ab-1', chatTitle: 'My clips', doing: 'Picking a moment' }).id; assert.deepEqual([clip().status, clip().chatId, clip().chatTitle, clip().doing], ['editing', 'local_ab-1', 'My clips', 'Picking a moment']);
+  s.act('clip.step', { id, to: 'rendering', doing: 'Rendering', chat: 'https://evil.com' }); assert.deepEqual([clip().status, clip().chatId, clip().doing], ['rendering', 'local_ab-1', 'Rendering'], 'only a real chat id is kept');
+  assert.equal(s.act('clip.start', { campaignId: c, title: 'Demo 04 - Better title' }).id, id, 'one number is one clip');
+  writeFileSync(join(dir, 'Demo 04 - Final title.mp4'), 'x'); s.intake(Date.now() + 3 * MIN);
+  assert.deepEqual([s.world().clips.length, clip().title, clip().status, clip().caption, clip().doing, clip().chatTitle], [1, 'Demo 04 - Final title', 'review', 'Final title', null, 'My clips']);
+  assert.throws(() => s.act('clip.start', { campaignId: c, title: 'Demo 04 - Again' }), /already made/); assert.throws(() => s.act('clip.step', { id }), /already made/); assert.throws(() => s.act('clip.chat', { id, chat: '-a Calculator' }), /chat id/);
+});
+test('a failed post can be fixed and given a new time', () => {
+  const { s, c, yt, tt } = setup(), now = Date.now(); s.act('rules.confirm', { campaignId: c }); s.act('account.save', { id: yt, chromeProfile: 'Profile 1' });
+  const id = s.act('clip.file', { campaignId: c, file: 'DEMO 07 - Test.mp4' }).id, post = () => s.world().posts[0]; s.act('clip.check', { id, ruleId: 'rest', result: 'pass' }); s.act('clip.approve', { id, accountIds: [yt], at: now + HOUR });
+  assert.throws(() => s.act('clip.save', { id, caption: 'x #DEMO' }), /approved/); s.act('post.failed', { id: post().id, note: 'YouTube refused the title', part: 'title', chat: 'local_run' }); assert.deepEqual([post().failPart, post().chatId], ['title', 'local_run']);
+  assert.throws(() => s.act('post.failed', { id: post().id, part: 'nonsense' }), /valid/); assert.throws(() => s.act('clip.save', { id, caption: 'no tag' }), /breaks a rule/i); s.act('clip.save', { id, postTitle: 'Better' }); assert.equal(s.world().clips[0].caption, 'Test\n#DEMO');
+  assert.throws(() => s.act('post.schedule', { id: post().id }), /Pick a time/); s.act('post.schedule', { id: post().id, at: now + 2 * HOUR }); assert.deepEqual([post().status, post().failNote, post().failPart], ['queued', null, null]);
+  s.act('post.live', { id: post().id, url: 'https://youtube.com/shorts/abc' }); s.act('post.submit_failed', { id: post().id, note: 'Not linked' }); assert.equal(post().failNote, 'Not linked'); s.act('post.submitted', { id: post().id }); assert.equal(post().failNote, null); assert.ok(tt);
+});

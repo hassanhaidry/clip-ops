@@ -10,7 +10,7 @@ idea -> editing -> rendering -> review -> approved
            +---- sent back -------+        (drop it any time before approval, except mid-render)
 ```
 
-Approval is the only way to post. You can take it back until posting starts. After that it is final: to change the clip, make a new one.
+Approval is the only way to post. You can take it back until a channel has the clip. After that it is final: to change the clip, make a new one.
 
 Approving doesn't post anything by itself. A clip needs a time, or you tell Claude to post it now. Claude starts 10 minutes before its time on YouTube, uploads it as private and makes it public on time. Other routes start at their time. More than an hour late, it's held until you pick a new time.
 
@@ -18,12 +18,16 @@ Approving doesn't post anything by itself. A clip needs a time, or you tell Clau
 
 | Column | Means |
 |---|---|
-| Uploading | Approved, not public on every channel yet |
+| Making | Claude is making it. The card says what it's doing and which Claude chat it's in. Click the chat to open it |
+| Your review | Yours to check and approve. Anything that stopped Claude after that comes back here in red, with the part to fix |
+| Uploading | Approved, with a time. Claude's turn, or yours on a channel you post to yourself |
 | Posted | Public, with its channel name. The link isn't submitted yet |
-| Submitted | The link is on Whop |
+| Submitted | The link is in, on Content Rewards or wherever the campaign takes it |
 | Printing | It has the campaign's minimum views. Content Rewards' count decides once there is one |
 | Duplicates | The same video file is already public on every channel it could go to |
 | Closed | Finished earning, dropped, or too late to submit |
+
+**Back in red.** A failed upload, a missed time (over an hour), or a post Claude started and never confirmed. If it needs another title or caption, you can change it there as long as no channel has the clip. Picking a new time sends it on again. A clip that only needs a time or a channel comes back too, but not in red. If a public clip's link can't be submitted, it stays in Posted and turns red. Each problem also sends one notification on the Mac.
 
 **You can approve only when all of these are true**
 - The campaign is active and you've confirmed its rules.

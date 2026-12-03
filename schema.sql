@@ -64,6 +64,10 @@ CREATE TABLE clips (
   status        TEXT NOT NULL DEFAULT 'idea'
                 CHECK (status IN ('idea','editing','rendering','review','approved','rejected')),
   approved_at   TEXT,
+  chat_id       TEXT,                          -- the Claude chat that makes it, 'local_...'
+  chat_title    TEXT,
+  doing         TEXT,                          -- what that chat is doing with it right now
+  doing_at      TEXT,
   created_at    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -85,7 +89,9 @@ CREATE TABLE posts (
   url          TEXT UNIQUE,
   status       TEXT NOT NULL DEFAULT 'queued'
                CHECK (status IN ('queued','posting','scheduled','draft_sent','posted','failed')),
-  fail_note    TEXT,
+  fail_note    TEXT,                          -- why posting or submitting stopped
+  fail_part    TEXT CHECK (fail_part IN ('title','caption','video','channel','time')),   -- what you have to fix
+  chat_id      TEXT,                          -- the Claude chat that posts it
   due_at       TEXT,                          -- the time you picked, NULL = none yet
   draft_sent_at TEXT,                          -- when a TikTok draft reached the phone
   posted_at    TEXT,

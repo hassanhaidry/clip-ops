@@ -19,6 +19,7 @@ Give it a time on the Calendar and Claude posts it in your Chrome at that time. 
 
 ## The calendar
 
+- Point at a post to see its video, caption, channel and state. Drag it to another day or a free time, or use "Change time".
 - Pick a time when you approve, or place the clip on the Calendar afterwards. Use one of your posting times or any time of your own, on your Mac's clock.
 - A Claude run starts every 2 hours and keeps watch until the next one. About 10 minutes before a clip's time it uploads the video as private, then makes it public on time.
 - The Mac must be awake at that time, with Claude open and the channel's Chrome window connected to the Claude extension.

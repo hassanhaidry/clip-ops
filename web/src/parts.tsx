@@ -15,6 +15,7 @@ const ICON: Record<string, string> = {
   check: 'M20 6 9 17l-5-5', x: 'M18 6 6 18M6 6l12 12', ask: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3M12 17h.01',
   warn: 'm21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3M12 9v4M12 17h.01', copy: 'M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2ZM4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2',
   folder: 'M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z',
+  chat: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z',
   phone: 'M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM12 18h.01', plus: 'M5 12h14M12 5v14',
 };
 export const I = ({ n }: { n: string }) => <svg className="i" viewBox="0 0 24 24" aria-hidden="true"><path d={ICON[n]} /></svg>;
@@ -56,7 +57,7 @@ export function TimeSelect({ accountIds, value, set, none }: { accountIds: numbe
     {own !== null && <><div className="row"><input className="field num" type="datetime-local" aria-label="Your own date and time" value={own} min={boxTime(now)} max={boxTime(now + 59 * L.DAY)} onChange={e => setOwn(e.target.value)} /><Btn main disabled={!(at > now)} onClick={() => { set(at); setOwn(null); }}>Use this time</Btn><Btn onClick={() => setOwn(null)}>Cancel</Btn></div><p className="small quiet">{own && !(at > now) ? 'That time has passed. Pick a later one.' : `Your local time (${Intl.DateTimeFormat().resolvedOptions().timeZone.split('/').pop()!.replace(/_/g, ' ')}).`}</p></>}
     </div>;
 }
-export function When({ p }: { p: L.Post }) { const { act } = useApp(); return <TimeSelect accountIds={[p.accountId]} value={p.dueAt ?? null} none="No time yet" set={at => act('post.schedule', { id: p.id, at }, at ? 'Time saved' : 'Time removed')} />; }
+export function When({ p }: { p: L.Post }) { const { act } = useApp(); return <TimeSelect accountIds={[p.accountId]} value={p.dueAt && p.status === 'queued' && p.dueAt > Date.now() ? p.dueAt : null} none={p.status === 'failed' || p.dueAt ? 'Pick a new time' : 'No time yet'} set={at => act('post.schedule', { id: p.id, at }, at ? 'Time saved' : 'Time removed')} />; }
 export function PostState({ p, short }: { p: L.Post; short?: boolean }) {
   const { now, s: { world } } = useApp(), { clipOf, campOf } = useFind(), when = p.dueAt ? short ? clock(p.dueAt) : `${dayName(p.dueAt, now)}, ${clock(p.dueAt)}` : '', w = L.submitWindow(p, campOf(clipOf(p)), now);
   if (['queued', 'failed'].includes(p.status) && L.liveCopy(clipOf(p), p.accountId, world)) return <Tag icon="copy">Already on the channel</Tag>;
@@ -76,13 +77,13 @@ export function useCopy() { const { toast } = useApp(); return (t: string, m: st
 /** Everything you can do with one post right now. */
 export function PostActions({ p }: { p: L.Post }) {
   const { act, open, s } = useApp(), { clipOf, campOf, accOf } = useFind(), copy = useCopy(), whop = s.world.whop?.chromeProfile, c = clipOf(p), a = accOf(p), camp = campOf(c), [url, setUrl] = useState(''), [ago, setAgo] = useState(0);
-  if (p.status === 'posted') return <div className="row"><Btn main={!p.submittedAt} icon="copy" onClick={() => copy(p.url!, 'Link copied')}>Copy link</Btn>{!p.submittedAt && <>{camp.sourceUrl && (whop ? <Btn onClick={() => open('whop', camp.id)}>Open the campaign</Btn> : <a className="btn" href={camp.sourceUrl} target="_blank" rel="noreferrer">Open the campaign</a>)}<Btn onClick={() => act('post.submitted', { id: p.id }, 'Marked submitted')}>Mark submitted</Btn></>}</div>;
+  if (p.status === 'posted') return <div className="stack tight">{!p.submittedAt && p.failNote && <p className="where urgent"><I n="warn" /><span>{p.failNote}</span></p>}<div className="row"><Btn main={!p.submittedAt} icon="copy" onClick={() => copy(p.url!, 'Link copied')}>Copy link</Btn>{!p.submittedAt && <>{camp.sourceUrl && (whop ? <Btn onClick={() => open('whop', camp.id)}>Open the campaign</Btn> : <a className="btn" href={camp.sourceUrl} target="_blank" rel="noreferrer">Open the campaign</a>)}<Btn onClick={() => act('post.submitted', { id: p.id }, 'Marked submitted')}>Mark submitted</Btn></>}</div></div>;
   return <div className="stack tight">
     {p.status === 'failed' && p.failNote && <p className="small">{p.failNote}</p>}
     {p.status === 'posting' && <p className="small">Look at the channel first. If it's there, paste the link. If not, try again.</p>}
-    {p.status === 'queued' && p.route !== 'manual' && <p className="small quiet">{p.dueAt ? 'Claude posts it at that time. ' : 'Give it a time, or tell Claude “post it now”. '}You can also post it yourself and paste the link.</p>}{p.status === 'queued' && <div className="row"><When p={p} /></div>}
+    {p.status === 'queued' && p.route !== 'manual' && <p className="small quiet">{p.dueAt ? 'Claude posts it at that time. ' : 'Give it a time, or tell Claude “post it now”. '}You can also post it yourself and paste the link.</p>}{['queued', 'failed'].includes(p.status) && <div className="row"><When p={p} /></div>}
     <div className="row"><Btn icon="copy" onClick={() => copy(c.caption, 'Caption copied')}>Copy caption</Btn>{c.hasFile && <Btn onClick={() => open('finder', c.id)}>Show video</Btn>}{p.status !== 'draft_sent' && <Btn onClick={() => open('channel', a.id)}>Open {NAME[a.platform]}</Btn>}
-      {['failed', 'posting'].includes(p.status) && <Btn onClick={() => act('post.retry', { id: p.id }, 'Back in the queue')}>{p.status === 'posting' ? 'Not live, try again' : 'Try again'}</Btn>}{['failed', 'queued'].includes(p.status) && <Btn onClick={() => act('post.cancel', { id: p.id }, 'Channel removed')}>Don't post here</Btn>}</div>
+      {p.status === 'posting' && <Btn onClick={() => act('post.retry', { id: p.id }, 'Now give it a new time')}>Not live, try again</Btn>}{['failed', 'queued'].includes(p.status) && <Btn onClick={() => act('post.cancel', { id: p.id }, 'Channel removed')}>Don't post here</Btn>}</div>
     <form className="row" onSubmit={e => { e.preventDefault(); act('post.live', { id: p.id, url, postedAt: ago ? Date.now() - ago * L.MIN : undefined }, 'Link saved. Submit it next.').then(r => r && setUrl('')); }}><input className="field grow" value={url} onChange={e => setUrl(e.target.value)} placeholder={`Paste the ${NAME[a.platform]} link`} aria-label={`${NAME[a.platform]} link`} /><select className="field" aria-label="When you posted it" value={ago} onChange={e => setAgo(+e.target.value)}><option value={0}>Just now</option>{[5, 10, 15, 20, 25, 30, 60].map(m => <option key={m} value={m}>{m === 60 ? 'An hour ago' : `${m} min ago`}</option>)}</select><button className="btn" disabled={!url.trim()}>I posted it</button></form>
   </div>;
 }

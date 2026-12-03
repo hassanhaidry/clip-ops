@@ -4,14 +4,22 @@ import { execFile, execFileSync } from 'node:child_process';
 import { copyFileSync, createReadStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, statfsSync, utimesSync } from 'node:fs';
 import { basename, extname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { Store, Refused } from './store.ts';
+import { Store, Refused, chatId } from './store.ts';
 import * as L from '../logic/logic.ts';
 
 const ROOT = resolve(import.meta.dirname, '..'), DATA = resolve(ROOT, process.env.CLIPOPS_DATA ?? 'data'), PORT = Number(process.env.CLIPOPS_PORT ?? 4180);
 const run = promisify(execFile), running = (n: string) => run('pgrep', ['-x', n]).then(() => true, () => false);
 const store = new Store(DATA, file => { try { const s = Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], { encoding: 'utf8', timeout: 15000 })); return { seconds: s > 0 ? Math.round(s * 10) / 10 : null }; } catch { return { seconds: null }; } });
+/** Tells you on this Mac, once, when Claude can't go on without you. */
+function ping() {
+  const w = store.world(), now = Date.now(), old: string[] = store.setting('pinged') ?? [], keys: string[] = [];
+  const tell = (key: string, title: string, text: string) => { keys.push(key); if (!old.includes(key)) run('osascript', ['-e', 'on run a', '-e', 'display notification (item 2 of a) with title (item 1 of a) sound name "Glass"', '-e', 'end run', title, text]).catch(() => {}); };
+  for (const c of w.clips) for (const n of L.needsYou(c, w, now)) if (n.tone === 'urgent') tell(`${n.post!.id}:${n.post!.dueAt}:${n.note}`, `Back in your review: ${c.title}`, n.note);
+  for (const p of w.posts) if (p.status === 'posted' && !p.submittedAt && p.failNote) tell(`${p.id}:submit:${p.failNote}`, `Not submitted yet: ${w.clips.find(c => c.id === p.clipId)!.title}`, p.failNote);
+  if (keys.join() !== old.join()) store.remember('pinged', keys);
+}
 /** The text files beside the videos. If a folder can't be written, the app still works. */
-function records() { try { store.intake(); store.records(); } catch (e) { console.error('The campaign folder could not be updated.', e); } }
+function records() { try { store.intake(); store.records(); } catch (e) { console.error('The campaign folder could not be updated.', e); } try { ping(); } catch (e) { console.error('The notification could not be sent.', e); } }
 store.backup(); records(); setInterval(() => store.backup(), L.HOUR).unref(); setInterval(records, L.MIN).unref();
 
 let cache: { at: number; v: any } | null = null;
@@ -56,6 +64,10 @@ async function open(what: string, id: number) {
   if (what === 'folder') return void await run('open', ['-a', 'Finder', store.folder(id)]);
   if (what === 'finder') { const r = store.one('SELECT file_path FROM clips WHERE id=?', id); if (!r?.file_path || !existsSync(r.file_path)) throw new Refused('The video file has moved or been deleted.'); return void await run('open', ['-R', r.file_path]); }
   if (what === 'channel') { const a = store.one('SELECT platform, chrome_name, chrome_profile FROM accounts WHERE id=?', id); if (!a) throw new Refused('That account doesn\'t exist.'); if (!a.chrome_profile) throw new Refused(a.chrome_name ? `Add the Profile Path for ${a.chrome_name} on the Accounts screen first, so the right channel opens.` : 'Set this account\'s Chrome profile on the Accounts screen first, so the right channel opens.'); return void await run('open', ['-na', 'Google Chrome', '--args', ...(a.chrome_profile ? [`--profile-directory=${a.chrome_profile}`] : []), UPLOAD[a.platform as L.Platform]]); }
+  if (what === 'chat' || what === 'post-chat') { // the chat in the Claude desktop app that has this clip
+    const c = chatId(store.one(`SELECT chat_id FROM ${what === 'chat' ? 'clips' : 'posts'} WHERE id=?`, id)?.chat_id); if (!c) throw new Refused('No Claude chat is linked to this clip.');
+    return void await run('open', [`claude://claude.ai/epitaxy/${c}`]).catch(() => { throw new Refused('The Claude desktop app didn\'t open. Is it installed on this Mac?'); });
+  }
   if (what === 'whop') { // the campaign's page, or the place to link channels, in the Content Rewards window
     const w = store.setting('whop'), url = id ? store.one('SELECT source_url FROM campaigns WHERE id=?', id)?.source_url : 'https://contentrewards.com/c/settings'; if (!url) throw new Refused('Add the campaign\'s link first.');
     if (!w?.chromeProfile) throw new Refused('Set the Chrome profile for Content Rewards on the Accounts screen first.'); return void await run('open', ['-na', 'Google Chrome', '--args', `--profile-directory=${w.chromeProfile}`, url]);

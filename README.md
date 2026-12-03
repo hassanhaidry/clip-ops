@@ -3,7 +3,8 @@
 A dashboard that runs on your own Mac for clipping campaigns (Whop, Content Rewards and similar). It takes a clip from finished video to payout, and Claude does the posting in your own Chrome.
 
 - **Campaigns:** pay terms, rules and channels for each one. A clip can't be approved until it passes the rules.
-- **Calendar:** pick a time, and Claude posts the clip to YouTube at that time.
+- **Calendar:** pick a time, and Claude posts the clip to YouTube at that time. Point at a post for its details, drag it to move it.
+- **Board:** every clip shows who has it and what's happening, with a link to its Claude chat. If Claude gets stuck, the clip comes back to you in red and your Mac tells you.
 - **Countdown:** how long you have left to submit each link.
 - **No double posts:** it knows which videos are already on your channel.
 - **Folders:** every video gets its own folder with its title, description and posting history.

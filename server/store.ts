@@ -11,9 +11,12 @@ const no = (why: string): never => { throw new Refused(why); };
 const toSql = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
 const toMs = (s: unknown) => (s ? Date.parse(String(s).replace(' ', 'T') + 'Z') : null);
 const home = (p: string) => p.replace(/^~(?=\/|$)/, homedir());
-const VERSION = 3; // raise it when schema.sql changes
+const VERSION = 4; // raise it when schema.sql changes
 const HOSTS: Record<L.Platform, string[]> = { youtube: ['youtube.com', 'youtu.be'], instagram: ['instagram.com'], tiktok: ['tiktok.com'] };
 
+const MAKING: L.ClipStatus[] = ['idea', 'editing', 'rendering'];
+/** A chat in the Claude desktop app. Anything else is ignored, so it can never open something different. */
+export const chatId = (v: unknown) => (/^local_[A-Za-z0-9-]{1,64}$/.test(String(v ?? '')) ? String(v) : null);
 type Row = Record<string, any>;
 export interface Input { [k: string]: any }
 export interface Probe { (file: string): { seconds: number | null } }
@@ -70,13 +73,15 @@ export class Store {
       accounts: this.all("SELECT * FROM accounts WHERE active = 1 AND platform IN ('youtube','tiktok','instagram') ORDER BY id").map(a => ({ id: a.id, platform: a.platform, handle: a.handle, connected: !!a.connection_ref, channelRef: a.channel_ref,
         chromeName: a.chrome_name, chromeProfile: a.chrome_profile, route: a.route, campaignIds: links.filter(l => l.account_id === a.id).map(l => l.campaign_id) })),
       clips: this.all('SELECT * FROM clips ORDER BY id').map(c => ({ id: c.id, campaignId: c.campaign_id, title: c.title, postTitle: c.post_title, caption: c.caption ?? '', status: c.status, seconds: c.seconds, hasFile: !!c.file_path, file: c.file_path ? basename(c.file_path) : null,
+        chatId: c.chat_id, chatTitle: c.chat_title, doing: c.doing, doingAt: toMs(c.doing_at),
         checks: Object.fromEntries(checks.filter(k => k.clip_id === c.id).map(k => [k.rule_id, k.result])) })),
-      posts: this.all('SELECT * FROM posts ORDER BY id').map(p => ({ id: p.id, clipId: p.clip_id, accountId: p.account_id, status: p.status, route: p.route, url: p.url, failNote: p.fail_note, reviewNote: p.review_note,
+      posts: this.all('SELECT * FROM posts ORDER BY id').map(p => ({ id: p.id, clipId: p.clip_id, accountId: p.account_id, status: p.status, route: p.route, url: p.url, failNote: p.fail_note, failPart: p.fail_part, chatId: p.chat_id, reviewNote: p.review_note,
         draftSentAt: toMs(p.draft_sent_at), dueAt: toMs(p.due_at), postedAt: toMs(p.posted_at), submittedAt: toMs(p.submitted_at), review: p.review, platformViews: pv.get(p.id) ?? null, crViews: cv.get(p.id) ?? null, paidUsd: paid.get(p.id) ?? 0 })),
       videos: this.all('SELECT * FROM channel_videos ORDER BY published_at DESC').map(v => ({ accountId: v.account_id, videoId: v.video_id, file: v.file, title: v.title, privacy: v.privacy, publishedAt: toMs(v.published_at), views: v.views, seenAt: toMs(v.seen_at)! })),
     };
   }
   snapshots(): L.Snapshot[] { return this.all("SELECT post_id, views, taken_at FROM view_snapshots WHERE source = 'platform'").map(r => ({ postId: r.post_id, views: r.views, at: toMs(r.taken_at)! })); }
+  remember(key: string, v: unknown) { this.save(key, v); }
   private save(key: string, v: unknown) { this.run('INSERT INTO settings(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', key, JSON.stringify(v)); }
   setting(key: string) { const r = this.one('SELECT value FROM settings WHERE key = ?', key); return r ? JSON.parse(r.value) : null; }
 
@@ -119,7 +124,7 @@ export class Store {
       for (const f of F.loose(root)) {
         const st = statSync(f), w = this.world(), name = basename(f); if (now - Math.max(st.mtimeMs, st.ctimeMs) < 2 * L.MIN || st.mtimeMs < toMs(c.created_at)! || realpathSync(f) !== f) continue;
         if (this.one('SELECT 1 FROM clips WHERE file_path = ?', f) || w.accounts.some(a => L.liveCopy({ file: name } as L.Clip, a.id, w))) continue;
-        const old = w.clips.find(x => x.campaignId === c.id && (x.file === name || (!x.hasFile && x.title === F.bare(f)))); if (old && ['approved', 'rejected'].includes(old.status)) continue;
+        const old = w.clips.find(x => x.campaignId === c.id && (x.file === name || (!x.hasFile && x.title === F.bare(f)))) ?? w.clips.find(x => x.campaignId === c.id && MAKING.includes(x.status) && L.clipNo(x.title) !== null && L.clipNo(x.title) === L.clipNo(name)); if (old && ['approved', 'rejected'].includes(old.status)) continue;
         quiet(() => { if (old?.status === 'review') this.act('clip.move', { id: old.id, to: 'editing' }, [], now); this.act('clip.file', { campaignId: c.id, id: old?.id, file: name }, [], now); added.push(name); });
       }
       for (const r of this.all("SELECT id, file_path FROM clips WHERE campaign_id = ? AND status = 'review' AND file_path IS NOT NULL", c.id)) if (dirname(r.file_path) === root && existsSync(r.file_path)) this.moveHome(root, r.file_path);
@@ -150,6 +155,8 @@ export class Store {
   private setCheck(clipId: number, ruleId: number, result: string, by: string, note: string | null = null) {
     this.run('INSERT INTO clip_checks(clip_id, rule_id, result, checked_by, note) VALUES(?,?,?,?,?) ON CONFLICT(clip_id, rule_id) DO UPDATE SET result = excluded.result, checked_by = excluded.checked_by, note = excluded.note', clipId, ruleId, result, by, note);
   }
+  private chat(clipId: number, p: Input) { const id = chatId(p.chat); if (id) this.run('UPDATE clips SET chat_title=CASE WHEN chat_id=? THEN COALESCE(?, chat_title) ELSE ? END, chat_id=? WHERE id=?', id, p.chatTitle || null, p.chatTitle || null, id, clipId); }
+  private say(clipId: number, doing: unknown, now: number) { this.run('UPDATE clips SET doing=?, doing_at=? WHERE id=?', String(doing).trim().slice(0, 120), toSql(now), clipId); }
   private queue(clip: L.Clip, w: L.World, ids: number[], now: number, at: unknown = null) {
     const { go, skip } = L.planPosts(clip, w, ids, now);
     if (!go.length) no(skip[0]?.why ?? 'Pick at least one channel that doesn\'t have this clip yet.');
@@ -236,21 +243,37 @@ export class Store {
     /** Claude saves this after setting its scheduled runs, so the Calendar can say whether they match. */
     'runs.set': p => { this.save('runs', p.times ?? []); },
     'clip.idea': (p, w) => { const c = need(w.campaigns, p.campaignId, 'campaign'), t = String(p.title ?? '').trim(); if (!t) no('Give the clip a title.'); return { id: this.run('INSERT INTO clips(campaign_id, title, caption) VALUES(?,?,?)', c.id, t, caption(c, t)) }; },
+    /** Claude calls this when it starts making a clip, so it shows up in Making with the chat it's in. Starting the same number again keeps one clip. */
+    'clip.start': (p, w, now) => {
+      const c = need(w.campaigns, p.campaignId, 'campaign'), t = String(p.title ?? '').trim(); if (!t) no('Give the clip a title.');
+      const same = (x: L.Clip) => x.campaignId === c.id && (x.title === t || (L.clipNo(t) !== null && L.clipNo(x.title) === L.clipNo(t))), old = w.clips.find(x => same(x) && MAKING.includes(x.status)); if (!old && w.clips.some(x => same(x) && x.status !== 'rejected')) no('That clip is already made. Give this one a new number.');
+      const id = old?.id ?? this.run('INSERT INTO clips(campaign_id, title, caption) VALUES(?,?,?)', c.id, t, caption(c, t)); if (old && old.title !== t) this.run('UPDATE clips SET title=?, caption=? WHERE id=?', t, caption(c, t), id);
+      this.run("UPDATE clips SET status=? WHERE id=?", p.to === 'rendering' ? 'rendering' : 'editing', id); this.chat(id, p); this.say(id, p.doing || 'Started', now); return { id };
+    },
+    /** What the chat is doing with it now: {id, doing, to: 'editing' | 'rendering'}. */
+    'clip.step': (p, w, now) => {
+      const c = need(w.clips, p.id, 'clip'); if (!MAKING.includes(c.status)) no('That clip is already made.'); if (p.to && !['editing', 'rendering'].includes(p.to)) no('A clip being made is in editing or rendering.');
+      this.run('UPDATE clips SET status=? WHERE id=?', p.to ?? (c.status === 'idea' ? 'editing' : c.status), c.id); this.chat(c.id, p); if (p.doing) this.say(c.id, p.doing, now);
+    },
+    /** Links a clip to the Claude chat that made it. */
+    'clip.chat': (p, w) => { const c = need(w.clips, p.id, 'clip'); if (!chatId(p.chat)) no('That isn\'t a Claude chat id. It starts with local_'); this.chat(c.id, p); },
     'clip.file': (p, w, now) => {
       const old = p.id ? need(w.clips, p.id, 'clip') : null, campaignId = old?.campaignId ?? p.campaignId, c = need(w.campaigns, campaignId, 'campaign');
-      if (old && !['idea', 'editing', 'rendering'].includes(old.status)) no('Send the clip back to editing before changing its video.');
+      if (old && !MAKING.includes(old.status)) no('Send the clip back to editing before changing its video.');
       const { root, file } = this.filePath(c.id, String(p.file)), to = F.homeFor(root, file), name = F.bare(file), { seconds } = this.probe(file), notes = F.readNotes(file);
       // A title that came from another video must not stay on this one.
-      const stale = old && old.title !== name && F.videosIn(root).some(f => F.bare(f) === old.title), title = old && !stale ? old.title : name;
+      const stale = old && old.title !== name && ((L.clipNo(name) !== null && L.clipNo(old.title) === L.clipNo(name)) || F.videosIn(root).some(f => F.bare(f) === old.title)), title = old && !stale ? old.title : name;
       let id = old?.id;
       if (id) { this.run("UPDATE clips SET file_path=?, seconds=?, status='review' WHERE id=?", to, seconds, id); if (stale) this.run('UPDATE clips SET title=?, caption=?, post_title=NULL WHERE id=?', title, caption(c, title), id); this.run('DELETE FROM clip_checks WHERE clip_id=?', id); }
       else id = this.run("INSERT INTO clips(campaign_id, title, caption, file_path, seconds, status, created_at) VALUES(?,?,?,?,?,'review',?)", c.id, title, caption(c, title), to, seconds, toSql(now));
       if (notes.description) this.run('UPDATE clips SET caption=? WHERE id=?', notes.description, id);
       if (notes.title) this.run('UPDATE clips SET post_title=? WHERE id=?', notes.title.slice(0, 100), id);
+      this.run('UPDATE clips SET doing=NULL, doing_at=NULL WHERE id=?', id); this.chat(id!, p);
       F.moveIn(root, file); // last, so a refused clip leaves the file where it was
       this.recheck(id); return { id };
     },
-    'clip.save': (p, w) => { const c = need(w.clips, p.id, 'clip'); if (['approved', 'rejected'].includes(c.status) && !L.isDuplicate(c, w)) no('An approved clip can\'t be changed.'); const t = String(p.title ?? c.title).trim(); if (!t) no('Give the clip a title.'); const yt = String(p.postTitle ?? c.postTitle ?? '').trim(); if (yt.length > 100) no('A YouTube title can be 100 characters at most.'); this.run('UPDATE clips SET title=?, caption=?, post_title=? WHERE id=?', t, String(p.caption ?? c.caption), yt || null, c.id); this.recheck(c.id); },
+    'clip.save': (p, w) => { const c = need(w.clips, p.id, 'clip'), fix = L.canFix(c, w); if (['approved', 'rejected'].includes(c.status) && !L.isDuplicate(c, w) && !fix) no('An approved clip can\'t be changed.'); const t = String(p.title ?? c.title).trim(); if (!t) no('Give the clip a title.'); const yt = String(p.postTitle ?? c.postTitle ?? '').trim(); if (yt.length > 100) no('A YouTube title can be 100 characters at most.'); this.run('UPDATE clips SET title=?, caption=?, post_title=? WHERE id=?', t, String(p.caption ?? c.caption), yt || null, c.id); this.recheck(c.id);
+      if (fix) { const now = this.world(), bad = need(now.campaigns, c.campaignId, 'campaign').rules.find(r => need(now.clips, c.id, 'clip').checks[r.id] === 'fail'); if (bad) no(`That breaks a rule: ${bad.text}`); } },
     /** Gives every loose video in the campaign folder its own folder. Leaves ones still being saved. */
     'folder.tidy': (p, w, now) => {
       const c = need(w.campaigns, p.campaignId, 'campaign'), root = this.root(c.id) ?? no('Set the folder for this campaign first.'), undo: (() => void)[] = [], moved: string[] = [];
@@ -266,7 +289,7 @@ export class Store {
     },
     'clip.reopen': (p, w) => {
       const c = need(w.clips, p.id, 'clip'), posts = w.posts.filter(x => x.clipId === c.id); if (c.status !== 'approved') no('That clip isn\'t approved.');
-      if (posts.some(x => x.status !== 'queued')) no('Posting has already started, so the approval can\'t be taken back.');
+      if (posts.some(x => !['queued', 'failed'].includes(x.status))) no('Posting has already started, so the approval can\'t be taken back.');
       this.run('DELETE FROM posts WHERE clip_id=?', c.id); this.run('DELETE FROM clip_checks WHERE clip_id=?', c.id); this.run("UPDATE clips SET status='review', approved_at=NULL WHERE id=?", c.id); this.recheck(c.id);
     },
     'clip.check': (p, w) => {
@@ -279,22 +302,26 @@ export class Store {
       const out = this.queue(c, w, p.accountIds ?? [], now, p.at); this.run("UPDATE clips SET status='approved', approved_at=? WHERE id=?", toSql(now), c.id); return out;
     },
     'clip.add_channels': (p, w, now) => { const c = need(w.clips, p.id, 'clip'); if (c.status !== 'approved') no('Approve the clip first.'); return this.queue(c, w, p.accountIds ?? [], now, p.at); },
-    'post.schedule': (p, w, now) => { const x = need(w.posts, p.id, 'post'); if (x.status !== 'queued') no('Only a post that hasn\'t started can get a time.'); this.run('UPDATE posts SET due_at=? WHERE id=?', dueTime(p.at, w, x.accountId, now, x.id), x.id); },
+    'post.schedule': (p, w, now) => { const x = need(w.posts, p.id, 'post'); if (!['queued', 'failed'].includes(x.status)) no('Only a post that hasn\'t started can get a time.'); const at = dueTime(p.at, w, x.accountId, now, x.id); if (x.status === 'failed' && !at) no('Pick a time, and Claude tries again then.');
+      this.run("UPDATE posts SET due_at=?, status='queued', fail_note=NULL, fail_part=NULL WHERE id=?", at, x.id); },
     'post.start': (p, w, now) => { const x = need(w.posts, p.id, 'post'); if (x.status !== 'queued') no(x.status === 'posting' ? 'This was already started. Check the channel before trying again.' : `This post is ${x.status}.`);
       if (L.liveCopy(need(w.clips, x.clipId, 'clip'), x.accountId, w)) no('This video is already on that channel.');
       const t = L.timing(x, now); if (t === 'wait') no('This post is set for later. Clear its time to post it now.'); if (t === 'late') no('It missed its time by over an hour. The user picks a new one.');
-      this.run("UPDATE posts SET status='posting' WHERE id=?", x.id); },
+      this.run("UPDATE posts SET status='posting', chat_id=? WHERE id=?", chatId(p.chat), x.id); },
     'post.draft_sent': (p, w, now) => { const x = need(w.posts, p.id, 'post'); if (!['queued', 'posting'].includes(x.status)) no(`This post is ${x.status}.`); this.run("UPDATE posts SET status='draft_sent', draft_sent_at=? WHERE id=?", toSql(now), x.id); },
     'post.live': (p, w, now) => {
       const x = need(w.posts, p.id, 'post'), a = need(w.accounts, x.accountId, 'account'); if (x.status === 'posted') no('This post already has a link.');
       const url = postLink(p.url, a.platform);
       const at = p.postedAt ? Number(p.postedAt) : now; if (!(at <= now + L.MIN)) no('The post time is in the future.');
-      this.run("UPDATE posts SET status='posted', url=?, posted_at=?, fail_note=NULL WHERE id=?", url, toSql(at), x.id);
+      this.run("UPDATE posts SET status='posted', url=?, posted_at=?, fail_note=NULL, fail_part=NULL WHERE id=?", url, toSql(at), x.id);
     },
-    'post.failed': (p, w) => { const x = need(w.posts, p.id, 'post'); if (x.status === 'posted') no('This post is already live.'); this.run("UPDATE posts SET status='failed', fail_note=? WHERE id=?", String(p.note ?? '').slice(0, 500) || null, x.id); },
-    'post.retry': (p, w) => { const x = need(w.posts, p.id, 'post'); if (!['failed', 'posting'].includes(x.status)) no('Only a failed or half-finished post can be tried again.'); this.run("UPDATE posts SET status='queued', fail_note=NULL, due_at=NULL, route=COALESCE(?, route) WHERE id=?", p.route ?? null, x.id); },
+    /** Puts the clip back in Your review, in red. `part` is the section the user has to fix: title, caption, video, channel or time. */
+    'post.failed': (p, w) => { const x = need(w.posts, p.id, 'post'); if (x.status === 'posted') no('This post is already live.'); this.run("UPDATE posts SET status='failed', fail_note=?, fail_part=?, chat_id=COALESCE(?, chat_id) WHERE id=?", String(p.note ?? '').slice(0, 500) || null, p.part || null, chatId(p.chat), x.id); },
+    /** The clip is public, but its link couldn't be submitted. */
+    'post.submit_failed': (p, w) => { const x = need(w.posts, p.id, 'post'), note = String(p.note ?? '').trim().slice(0, 500); if (x.status !== 'posted' || x.submittedAt) no('Only a public post that isn\'t submitted yet can have this problem.'); if (!note) no('Say what went wrong.'); this.run('UPDATE posts SET fail_note=?, chat_id=COALESCE(?, chat_id) WHERE id=?', note, chatId(p.chat), x.id); },
+    'post.retry': (p, w) => { const x = need(w.posts, p.id, 'post'); if (!['failed', 'posting'].includes(x.status)) no('Only a failed or half-finished post can be tried again.'); this.run("UPDATE posts SET status='queued', fail_note=NULL, fail_part=NULL, due_at=NULL, route=COALESCE(?, route) WHERE id=?", p.route ?? null, x.id); },
     'post.cancel': (p, w) => { const x = need(w.posts, p.id, 'post'); if (!['queued', 'failed'].includes(x.status)) no('It may already be on the channel, so it can\'t be cancelled here.'); this.run('DELETE FROM posts WHERE id=?', x.id); },
-    'post.submitted': (p, w, now) => { const x = need(w.posts, p.id, 'post'); if (x.status !== 'posted') no('Post it and save the link first.'); if (x.submittedAt) no('Already submitted.'); this.run("UPDATE posts SET submitted_at=?, review='pending' WHERE id=?", toSql(now), x.id); },
+    'post.submitted': (p, w, now) => { const x = need(w.posts, p.id, 'post'); if (x.status !== 'posted') no('Post it and save the link first.'); if (x.submittedAt) no('Already submitted.'); this.run("UPDATE posts SET submitted_at=?, review='pending', fail_note=NULL WHERE id=?", toSql(now), x.id); },
     'post.review': (p, w) => { const x = need(w.posts, p.id, 'post'); if (!x.submittedAt) no('Submit the link first.'); if (!['pending', 'approved', 'rejected'].includes(p.review)) no('Pick in review, approved or rejected.'); this.run('UPDATE posts SET review=?, review_note=? WHERE id=?', p.review, p.note || null, x.id); },
     'post.views': (p, w, now) => { const x = need(w.posts, p.id, 'post'), v = Number(p.views); if (p.views === '' || !Number.isInteger(v) || v < 0) no('Views must be a whole number.'); if (x.status !== 'posted') no('This post isn\'t live yet.'); this.run('INSERT INTO view_snapshots(post_id, source, views, taken_at) VALUES(?,?,?,?)', x.id, p.source, v, toSql(now)); },
     'post.payout': (p, w, now) => { const x = need(w.posts, p.id, 'post'), v = Number(p.netUsd); if (!(v > 0)) no('Enter what you were paid, after fees.'); this.run('INSERT INTO payouts(post_id, net_usd, paid_at) VALUES(?,?,?)', x.id, Math.round(v * 100) / 100, toSql(now)); },
@@ -321,4 +348,4 @@ function dueTime(at: unknown, w: L.World, accountId: number, now: number, postId
   if (w.posts.some(x => x.accountId === accountId && x.id !== postId && x.dueAt === ms)) no('Another clip already goes to that channel at that time.');
   return toSql(ms);
 }
-const caption = (c: L.Campaign, title: string) => (c.captionTemplate || '{title}').replaceAll('{title}', title.replace(/^[A-Z]{2,5} \d+ - /, ''));
+const caption = (c: L.Campaign, title: string) => (c.captionTemplate || '{title}').replaceAll('{title}', L.plainTitle(title));

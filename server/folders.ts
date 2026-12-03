@@ -14,7 +14,7 @@ export const loose = (root: string) => readdirSync(root, { withFileTypes: true }
 export const videosIn = (root: string) => [...loose(root), ...readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory() && !d.name.startsWith('.')).sort((a, b) => a.name.localeCompare(b.name)).flatMap(d => loose(join(root, d.name)))];
 
 /** 'DEMO 02 - Title.mp4' goes in 'Video 02 - Title'. */
-export const folderName = (file: string) => bare(file).replace(/^[A-Z]{2,5} (\d+) - /, 'Video $1 - ');
+export const folderName = (file: string) => bare(file).replace(/^[A-Za-z]{2,12} (\d+) - /, 'Video $1 - ');
 export const homeFor = (root: string, file: string) => (dirname(file) === root ? join(root, folderName(file), basename(file)) : file);
 /** Moves a loose video, and the notes that came with it, into its own folder. Returns a way to undo it. */
 export function moveIn(root: string, file: string): () => void {
@@ -47,7 +47,7 @@ export function lateNotes(root: string, file: string) {
 // ---------- The records ----------
 
 const NAME: Record<L.Platform, string> = { youtube: 'YouTube', tiktok: 'TikTok', instagram: 'Instagram' };
-const STAGE: Record<L.Column, string> = { making: 'Being made', review: 'Waiting for approval', posting: 'Approved, not posted yet', posted: 'Posted, not submitted yet', submitted: 'Submitted', printing: 'Printing (passed the view minimum)', closed: 'Closed', duplicate: 'Posted outside the app' };
+const STAGE: Record<L.Column, string> = { making: 'Being made', review: 'Waiting for you', posting: 'Approved, not posted yet', posted: 'Posted, not submitted yet', submitted: 'Submitted', printing: 'Printing (passed the view minimum)', closed: 'Closed', duplicate: 'Posted outside the app' };
 const when = (t: number | null | undefined) => (t == null ? '' : new Date(t).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true, timeZoneName: 'shortOffset' }));
 const cell = (v: unknown) => String(v ?? '').replace(/\s+/g, ' ').replaceAll('|', '\\|');
 const table = (head: string[], rows: unknown[][]) => [head, head.map(() => '---'), ...rows].map(r => `| ${r.map(cell).join(' | ')} |`).join('\n');

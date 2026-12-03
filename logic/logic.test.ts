@@ -80,7 +80,10 @@ test('most urgent action comes first and missed windows are left out', () => {
 test('board and money stages', () => {
   const w = (...posts: L.Post[]) => ({ campaigns: [camp()], accounts: [acc(1, 'youtube')], clips: [], posts });
   const c = clip({ status: 'approved' });
-  assert.equal(L.boardColumn(c, w(), now), 'posting');
+  assert.equal(L.boardColumn(c, w(), now), 'review', 'no channel is yours to fix');
+  const q = (o = {}) => post({ status: 'queued', postedAt: null, url: null, route: 'chrome', dueAt: now + L.HOUR, ...o }), at = (o = {}) => { const x = w(q(o)), n = L.needsYou(c, x, now)[0]; return [L.boardColumn(c, x, now), n?.tone, n?.part]; };
+  assert.deepEqual([at(), at({ dueAt: null }), at({ dueAt: now - 2 * L.HOUR }), at({ status: 'failed', failPart: 'caption' }), at({ status: 'posting' }), at({ status: 'posting', dueAt: now - 2 * L.HOUR }), at({ route: 'manual', dueAt: null })],
+    [['posting', undefined, undefined], ['review', 'soon', 'time'], ['review', 'urgent', 'time'], ['review', 'urgent', 'caption'], ['posting', undefined, undefined], ['review', 'urgent', 'channel'], ['posting', undefined, undefined]]);
   assert.equal(L.boardColumn(c, w(post()), now), 'posted');
   assert.equal(L.boardColumn(c, w(post({ submittedAt: now, platformViews: 4999 })), now), 'submitted');
   assert.equal(L.boardColumn(c, w(post({ submittedAt: now, platformViews: 5000 })), now), 'printing');

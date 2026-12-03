@@ -18,17 +18,17 @@ npm run -s cli -- do <action> '<json>'        every action is listed in server/s
 
 **"Read the brief"**: take `briefText` from the campaign, save the pay terms with `campaign.save {id, ...}` and each requirement with `rule.save`. Never run `rules.confirm`: the user confirms.
 
-**"Make clips"**: use the user's own clip-making skill if there is one. Save the finished video loose in the campaign folder, with `same name.md` beside it holding `## Title` (for YouTube) and `## Description`. The app puts it in the user's review within a few minutes, with that title and description, and moves it into its own folder. `clip.file {campaignId, file}` does it at once.
+**"Make clips"**: use the user's own clip-making skill if there is one. When you start a clip, `clip.start {campaignId, title: "DEMO 04 - Working title", doing: "Cutting", chatTitle: "<this chat's title>"}` puts it in Making, and `clip.step {id, to: "rendering", doing: "Rendering"}` says what's happening. The command adds this chat's id by itself, so the user can open the chat from the clip. One number is one clip: the finished video lands on it even if the title changed. Save the finished video loose in the campaign folder, with `same name.md` beside it holding `## Title` (for YouTube) and `## Description`. The app puts it in the user's review within a few minutes, with that title and description, and moves it into its own folder. `clip.file {campaignId, file}` does it at once.
 
 **The campaign folder**: the app writes `README.md` there and `details.md` in each video's folder after every change. Don't edit them, change things through the app. `folder.tidy {campaignId}` sorts videos that are still loose. Never rename a video file: its name is how duplicates are found.
 
 **"Approve X for YouTube and Instagram"**: the user's words are the approval. Use only the channels they named. If a rule still needs an eye, ask them to look. Don't mark it as fine yourself.
 
 **"Post X"**: loop on `next <clipId>` until it says nothing:
-- `post`: run `post.start` first, then post by the route shown, then `post.live {id, url}`. If it fails, `post.failed {id, note}`.
+- `post`: run `post.start` first, then post by the route shown, then `post.live {id, url}`. If it fails, `post.failed {id, note, part}`. It goes back to the user's review in red and they get a notification, so write the note for them: what went wrong, in one short sentence. `part` is what they have to fix: `title`, `caption`, `video`, `channel` or `time`. Leave it out if it's none of those.
 - `check`: it was started but not confirmed. Look at the channel before anything else. If it's live, save its link. If it's uploaded but private, finish it, unless it's over an hour past its time: then leave it private, `post.failed`, and tell the user. If not, `post.retry`.
 - `hand_over`: send the TikTok draft, then `post.draft_sent`.
-- `submit`: if `whop.blocker` is null, follow "Submitting on Content Rewards" below. Otherwise give the user the link, the minutes left and the blocker.
+- `submit`: if `whop.blocker` is null, follow "Submitting on Content Rewards" below. Otherwise give the user the link, the minutes left and the blocker. If submitting itself fails, `post.submit_failed {id, note}` shows it to them in red.
 
 **Posting to YouTube (route `chrome`)**. Use Claude in Chrome, in the user's own Chrome. Never a connector such as Composio.
 1. Find the right window: `list_connected_browsers`, then in each browser open `https://studio.youtube.com/channel/<channelRef>/videos/short`. The right one shows the channel named `chromeName` on the left. Another account, a login or "you don't have permission" means try the next browser (`select_browser`). None right: `post.failed` with that note, and stop.

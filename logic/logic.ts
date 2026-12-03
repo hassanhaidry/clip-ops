@@ -20,7 +20,10 @@ export interface Device { id: number; kind: 'iphone' | 'ipad' | 'mac_chrome'; na
 export interface Clip {
   id: number; campaignId: number; title: string; caption: string; postTitle?: string | null;
   status: ClipStatus; checks: Record<number, Check>; seconds?: number | null; file?: string | null; hasFile?: boolean;
+  chatId?: string | null; chatTitle?: string | null; doing?: string | null; doingAt?: number | null;   // the Claude chat making it, and its last word
 }
+/** The section of a clip you have to fix. */
+export type Part = 'title' | 'caption' | 'video' | 'channel' | 'time';
 export interface Post {
   id: number; clipId: number; accountId: number;
   status: 'queued' | 'posting' | 'draft_sent' | 'posted' | 'failed';   // posting = started, not confirmed.
@@ -28,6 +31,7 @@ export interface Post {
   review: 'not_submitted' | 'pending' | 'approved' | 'rejected';
   platformViews: number | null; crViews: number | null; paidUsd: number; route?: Route | null; failNote?: string | null; reviewNote?: string | null;
   dueAt?: number | null;   // the time you picked
+  failPart?: Part | null; chatId?: string | null;
 }
 /** Where links are submitted. `auto` is your go-ahead for Claude to tick the requirements box and submit clips you approved. */
 export interface Whop { chromeName: string | null; chromeProfile: string | null; user: string | null; auto: boolean; linked: { platform: Platform; handle: string }[]; seenAt: number | null }
@@ -119,7 +123,10 @@ export function isDuplicate(clip: Clip, w: World): boolean {
 const oneChannel = (clip: Clip, w: World) => w.campaigns.find(c => c.id === clip.campaignId)?.multiChannel === false;
 
 /** What the video is called on YouTube: its own title, or the clip title without its number. */
-export const postTitle = (clip: Clip) => clip.postTitle || `${clip.title.replace(/^[A-Z]{2,5} \d+ - /, '').slice(0, 90).trim()} #shorts`;
+export const postTitle = (clip: Clip) => clip.postTitle || `${plainTitle(clip.title).slice(0, 90).trim()} #shorts`;
+/** 'DEMO 02 - My Clip' without its number, and the number alone. One number is one clip, even if its title changes while it's being made. */
+export const plainTitle = (t: string) => t.replace(/^[A-Za-z]{2,12} \d+ - /, '');
+export const clipNo = (t: string) => t.match(/^[A-Za-z]{2,12} \d+\b/)?.[0].toLowerCase() ?? null;
 
 // ---------- The calendar ----------
 
@@ -258,6 +265,34 @@ export function viewGap(p: Post): { gap: number; pct: number; state: 'ok' | 'che
   return { gap, pct, state: pct > LIMITS.viewGapPct ? 'check' : 'ok' };
 }
 
+// ---------- What an approved clip needs from you ----------
+
+/** 'urgent' stopped Claude. 'soon' is only waiting for your choice. */
+export interface Need { tone: 'urgent' | 'soon'; part: Part | null; note: string; post: Post | null }
+/** Claude started this one and never finished. */
+const stuck = (p: Post, now: number) => p.status === 'posting' && p.dueAt != null && now - p.dueAt > LIMITS.lateMin * MIN;
+/** Why an approved clip is back in Your review. Empty means Claude has what it needs. */
+export function needsYou(clip: Clip, w: World, now: number): Need[] {
+  if (clip.status !== 'approved') return [];
+  const all = w.posts.filter(p => p.clipId === clip.id), out: Need[] = [];
+  if (!all.length) return [{ tone: 'soon', part: 'channel', note: 'It has no channel. Pick one.', post: null }];
+  for (const post of all.filter(p => started(p) || !liveCopy(clip, p.accountId, w))) {
+    const when = post.status === 'queued' && post.route !== 'manual' ? timing(post, now) : null;
+    if (post.status === 'failed') out.push({ tone: 'urgent', part: post.failPart ?? null, note: post.failNote || 'Claude couldn\'t post it.', post });
+    else if (stuck(post, now)) out.push({ tone: 'urgent', part: 'channel', note: 'Claude stopped halfway. See if it\'s on the channel.', post });
+    else if (when === 'late') out.push({ tone: 'urgent', part: 'time', note: 'It missed its time. Pick a new one.', post });
+    else if (when === 'none') out.push({ tone: 'soon', part: 'time', note: 'It needs a time.', post });
+  }
+  return out.sort((a, b) => (a.tone === b.tone ? 0 : a.tone === 'urgent' ? -1 : 1));
+}
+/** A failed clip's title and caption can be changed, as long as no channel has it. */
+export const canFix = (clip: Clip, w: World) => { const ps = w.posts.filter(p => p.clipId === clip.id); return clip.status === 'approved' && ps.some(p => p.status === 'failed') && !ps.some(started); };
+
+/** Where this campaign takes its links. */
+export function submitPlace(c: Campaign): string {
+  const h = /^https:\/\/(?:www\.)?([^/]+)/.exec(c.sourceUrl ?? '')?.[1]; return !h || h === 'contentrewards.com' ? 'Content Rewards' : /(^|\.)whop\.com$/.test(h) ? 'Whop' : h;
+}
+
 // ---------- Board ----------
 
 export type Column = 'making' | 'review' | 'posting' | 'posted' | 'submitted' | 'printing' | 'closed' | 'duplicate';
@@ -266,12 +301,12 @@ export const reachedMinimum = (p: Post, c: Campaign) => p.submittedAt !== null &
 export function boardColumn(clip: Clip, w: World, now: number): Column {
   if (clip.status === 'rejected') return 'closed';
   if (isDuplicate(clip, w)) return 'duplicate';
-  if (clip.status === 'review') return 'review';
+  if (clip.status === 'review' || needsYou(clip, w, now).length) return 'review';   // anything that's yours to do
   if (clip.status !== 'approved') return 'making';
   const c = w.campaigns.find(x => x.id === clip.campaignId)!;
   const posts = w.posts.filter(p => p.clipId === clip.id);
   const lost = (p: Post) => moneyStage(p, c, now) === 'lost';
-  if (!posts.length || posts.some(p => p.status !== 'posted')) return 'posting';
+  if (posts.some(p => p.status !== 'posted')) return 'posting';
   if (posts.some(p => p.submittedAt === null && !lost(p))) return 'posted';
   const over = (p: Post) => lost(p) || now - p.submittedAt! > LIMITS.earningDays * DAY;
   return posts.every(over) ? 'closed' : posts.some(p => reachedMinimum(p, c)) ? 'printing' : 'submitted';
@@ -293,7 +328,7 @@ export function nextActions(w: World, now: number): Action[] {
     const ids = { postId: p.id, clipId: clip.id, accountId: p.accountId }, when = timing(p, now);
     if (!started(p) && liveCopy(clip, p.accountId, w)) continue;   // already on that channel
     if (win && win.tone !== 'missed') out.push({ kind: 'submit', rank: 100 + win.minutesLeft, minutesLeft: win.minutesLeft, ...ids });
-    if (p.status === 'failed') out.push({ kind: 'retry', rank: 1000, ...ids });
+    if (p.status === 'failed' || stuck(p, now)) out.push({ kind: 'retry', rank: 1000, ...ids });
     if (p.status === 'queued' && p.route === 'manual' && when !== 'wait') out.push({ kind: 'post_yourself', rank: 2500, ...ids });
     if (p.status === 'queued' && p.route !== 'manual' && (when === 'late' || when === 'none')) out.push({ kind: 'pick_time', rank: when === 'late' ? 1500 : 3500, ...ids });
     if (p.status === 'draft_sent') out.push({ kind: 'finish_tiktok', rank: 2000, ...ids });

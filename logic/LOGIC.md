@@ -1,0 +1,82 @@
+# How the system decides things
+
+The rules live in [logic.ts](logic.ts) and are tested in [logic.test.ts](logic.test.ts). The dashboard and Claude both go through them. Run the tests with `npm run check`.
+
+## A clip's life
+
+```
+idea -> editing -> rendering -> review -> approved
+           ^                      |
+           +---- sent back -------+        (drop it any time before approval, except mid-render)
+```
+
+Approval is the only way to post. You can take it back until posting starts. After that it is final: to change the clip, make a new one.
+
+Approving doesn't post anything by itself. A clip needs a time, or you tell Claude to post it now. Claude starts 10 minutes before its time on YouTube, uploads it as private and makes it public on time. Other routes start at their time. More than an hour late, it's held until you pick a new time.
+
+## The board
+
+| Column | Means |
+|---|---|
+| Uploading | Approved, not public on every channel yet |
+| Posted | Public, with its channel name. The link isn't submitted yet |
+| Submitted | The link is on Whop |
+| Printing | It has the campaign's minimum views. Content Rewards' count decides once there is one |
+| Duplicates | The same video file is already public on every channel it could go to |
+| Closed | Finished earning, dropped, or too late to submit |
+
+**You can approve only when all of these are true**
+- The campaign is active and you've confirmed its rules.
+- Every rule passes. A broken rule means send it back. An "unsure" rule needs you to watch and tap "Looks fine".
+- The post caption is filled in.
+
+YouTube uses the clip's own title when it has one. Otherwise it's the clip name without its number, plus #shorts.
+
+## The campaign folder
+
+One folder per campaign, and one inside it for every video, such as `Video 02 - My Best Clip`. A new video lands loose in the campaign folder and moves into its own when it's added to the app. `details.md` beside it has the title, the description and every place it was posted, with the date, time, channel and link. `README.md` in the campaign folder lists them all, so anyone who opens the folder knows what's what. The app writes these files after every change and never touches one it didn't write. An older version of a video moves to `Old versions`. Nothing is deleted.
+
+## Where an approved clip goes
+
+You pick from the accounts linked to its campaign. All of them start ticked. Each gets the clip once, and the database refuses a second copy.
+
+Each account uses the route you chose, if it's ready. If not, YouTube uses your Chrome profile once it's set, and otherwise you post it yourself. The iPhone is only used when you chose it. The routes and the order of a run are in [POSTING.md](../POSTING.md).
+
+Posting pauses at 100 YouTube uploads a day in total, 50 Instagram posts a day per account, or 5 unfinished TikTok drafts in 24 hours.
+
+## The 30-minute clock
+
+It starts when the post goes live. When you post something yourself, pick how long ago it was when you paste the link.
+
+| Time left | Looks |
+|---|---|
+| Over 15 min | Plain |
+| 15 min or less | Amber |
+| 5 min or less | Red |
+| None | Missed. Content Rewards won't take it, so it leaves your list |
+
+## What "Do next" shows first
+
+1. Links to submit, least time first
+2. Failed uploads, then posts that missed their time
+3. Posts that are yours to put up
+4. Approved clips that need a time
+5. Clips to review
+6. Campaign rules to confirm
+7. View counts that don't match
+
+## Money
+
+- **Expected pay** = views / 1,000 x rate, up to the cap, minus the fee. Under the minimum it is $0.
+- Content Rewards' view count is used when there is one, because that's what they pay on. Before that, the platform's count.
+- Pools and retainers show no estimate, since pay depends on other people or on the whole cycle.
+- If Content Rewards counts over 10% fewer views than the platform, the post is flagged.
+- A clip moves to Closed 40 days after submission: 30 days of earning, then a last 10-day payout round.
+
+## Where a clip renders
+
+[box](https://box.simular.ai), an optional cloud computer, if it's up and has at least 34 credits (about 10 minutes). Otherwise the Mac, but only with nothing else rendering, plugged in, and 10 GB free. Otherwise it waits and says why.
+
+## Numbers I chose
+
+These are my starting points, all at the top of `logic.ts` or in `submitWindow`: the 15 and 5 minute warnings, the 10% view gap, the 34 credits and the 10 GB limit.

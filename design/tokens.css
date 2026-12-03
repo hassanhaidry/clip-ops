@@ -1,0 +1,36 @@
+/* Clip Ops design tokens. Colour means a platform or an urgency, nothing else. */
+:root {
+  --desk: #DFE3EA;        /* page */
+  --sheet: #F8F9FB;       /* reading surface */
+  --track: #CDD3DD;       /* timeline lanes, wells */
+  --line: #B9C1CE;
+  --ink: #1C2436;
+  --ink-2: #4A556B;       /* secondary text */
+  --frame: #2B3448;       /* clip frames, always dark */
+  --frame-ink: #FFFFFF;
+  --action: #1C2436;      /* main button */
+  --action-ink: #FFFFFF;
+
+  --youtube: #A8205F;
+  --tiktok: #0E9F8E;
+  --instagram: #5A55D2;
+
+  --good: #1F6B3A;  --good-bg: #D5EADB;
+  --soon: #7A4B00;  --soon-bg: #FBE3B4;
+  --urgent: #A32016; --urgent-bg: #FAD5CF;
+
+  --font: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --narrow: 78%;          /* font-stretch for numbers, clip titles, time */
+  --t-title: 1.75rem; --t-head: 1.125rem; --t-body: .9375rem; --t-small: .8125rem;
+
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 40px;
+  --r-frame: 3px; --r-control: 6px; --r-sheet: 10px;
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --desk: #1E232C; --sheet: #292F3A; --track: #39414F; --line: #4C5667;
+  --ink: #EDF0F5; --ink-2: #B3BCCB; --frame: #12161E; --action: #EDF0F5; --action-ink: #1C2436;
+  --youtube: #CF4587; --tiktok: #2BB3A3; --instagram: #7A78EE;
+  --good: #9ADBB0; --good-bg: #23442F; --soon: #FFD382; --soon-bg: #4E3A14; --urgent: #FFB3A8; --urgent-bg: #5A2720;
+  color-scheme: dark;
+}

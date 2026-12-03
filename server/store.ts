@@ -1,0 +1,278 @@
+// The database and every change the app can make. The dashboard and Claude's commands both go through `act`.
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { mkdirSync, readFileSync, readdirSync, realpathSync, statSync, existsSync, rmSync } from 'node:fs';
+import { dirname, basename, join, sep } from 'node:path';
+import { homedir } from 'node:os';
+import * as L from '../logic/logic.ts';
+import * as F from './folders.ts';
+
+export class Refused extends Error {}
+const no = (why: string): never => { throw new Refused(why); };
+const toSql = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
+const toMs = (s: unknown) => (s ? Date.parse(String(s).replace(' ', 'T') + 'Z') : null);
+const home = (p: string) => p.replace(/^~(?=\/|$)/, homedir());
+const VERSION = 3; // raise it when schema.sql changes
+const HOSTS: Record<L.Platform, string[]> = { youtube: ['youtube.com', 'youtu.be'], instagram: ['instagram.com'], tiktok: ['tiktok.com'] };
+
+type Row = Record<string, any>;
+export interface Input { [k: string]: any }
+export interface Probe { (file: string): { seconds: number | null } }
+
+export class Store {
+  db: DatabaseSync; dir: string; probe: Probe;
+  constructor(dir: string, probe: Probe = () => ({ seconds: null })) {
+    this.dir = dir; this.probe = probe;
+    if (dir !== ':memory:') mkdirSync(join(dir, 'backups'), { recursive: true });
+    this.db = new DatabaseSync(dir === ':memory:' ? dir : join(dir, 'clipops.db'));
+    this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;');
+    const schema = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
+    if (!this.one('SELECT 1 FROM sqlite_master WHERE name = ?', 'campaigns')) this.db.exec(schema);
+    else if (this.one('PRAGMA user_version')!.user_version < VERSION) this.upgrade(schema);
+    this.db.exec(`PRAGMA user_version = ${VERSION}`);
+  }
+  /** Rebuilds an older database to match schema.sql, keeping every row. A copy of the old one stays in backups. */
+  private upgrade(schema: string) {
+    if (this.dir !== ':memory:') this.db.prepare('VACUUM INTO ?').run(join(this.dir, 'backups', `before-v${VERSION}-${Date.now()}.db`));
+    const cols = (db: string, t: string) => this.all(`SELECT name FROM pragma_table_info('${t}', '${db}')`).map(r => r.name as string);
+    const old = this.all("SELECT name, type FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%'"), tables = old.filter(o => o.type === 'table').map(o => o.name as string);
+    this.db.exec('PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE');
+    try {
+      for (const t of tables) this.db.exec(`CREATE TEMP TABLE "old_${t}" AS SELECT * FROM main."${t}"`);
+      for (const o of old.filter(o => o.type === 'view')) this.db.exec(`DROP VIEW "${o.name}"`);
+      for (const t of tables) this.db.exec(`DROP TABLE main."${t}"`);
+      this.db.exec(schema.replace(/^PRAGMA.*$/m, ''));
+      for (const t of tables) { const keep = cols('temp', `old_${t}`).filter(c => cols('main', t).includes(c)).join(', '); this.db.exec(`INSERT INTO main."${t}" (${keep}) SELECT ${keep} FROM temp."old_${t}"; DROP TABLE temp."old_${t}"`); }
+      if (this.all('PRAGMA foreign_key_check').length) throw new Error('The database upgrade did not check out, so nothing was changed.');
+      this.db.exec('COMMIT');
+    } catch (e) { this.db.exec('ROLLBACK'); throw e; }
+    this.db.exec('PRAGMA foreign_keys = ON');
+  }
+  all(sql: string, ...a: SQLInputValue[]): Row[] { return this.db.prepare(sql).all(...a) as Row[]; }
+  one(sql: string, ...a: SQLInputValue[]): Row | undefined { return this.db.prepare(sql).get(...a) as Row | undefined; }
+  run(sql: string, ...a: SQLInputValue[]) { return Number(this.db.prepare(sql).run(...a).lastInsertRowid); }
+
+  /** One copy a day, the newest 14 kept. */
+  backup(now = Date.now()) {
+    const dir = join(this.dir, 'backups'), file = join(dir, `clipops-${toSql(now).slice(0, 10)}.db`);
+    if (!existsSync(file)) this.db.prepare('VACUUM INTO ?').run(file);
+    for (const f of readdirSync(dir).filter(f => /^clipops-\d{4}-\d\d-\d\d\.db$/.test(f)).sort().slice(0, -14)) rmSync(join(dir, f));
+  }
+
+  world(devices: L.Device[] = []): L.World {
+    const rules = this.all('SELECT * FROM rules ORDER BY id'), checks = this.all('SELECT * FROM clip_checks'), links = this.all('SELECT * FROM campaign_accounts');
+    const last = (src: string) => new Map(this.all(`SELECT post_id, views FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY post_id ORDER BY taken_at DESC, id DESC) n FROM view_snapshots WHERE source = ?) WHERE n = 1`, src).map(r => [r.post_id, r.views]));
+    const pv = last('platform'), cv = last('content_rewards'), paid = new Map(this.all('SELECT post_id, SUM(net_usd) s FROM payouts GROUP BY post_id').map(r => [r.post_id, r.s]));
+    return {
+      devices,
+      campaigns: this.all('SELECT * FROM campaigns ORDER BY id').map(c => ({ id: c.id, name: c.name, payModel: c.pay_model, rateUsd: c.rate_usd ?? 0, minViews: c.min_views, maxPayUsd: c.max_pay_usd, feePct: c.fee_pct,
+        submitWithinMin: c.submit_within_min, status: c.status, sourceUrl: c.source_url, briefText: c.brief_text, folder: c.folder, captionTemplate: c.caption_template, multiChannel: !!c.multi_channel,
+        rules: rules.filter(r => r.campaign_id === c.id).map(r => ({ id: r.id, kind: r.kind, text: r.text, confirmed: !!r.confirmed, auto: r.auto })) })),
+      accounts: this.all("SELECT * FROM accounts WHERE active = 1 AND platform IN ('youtube','tiktok','instagram') ORDER BY id").map(a => ({ id: a.id, platform: a.platform, handle: a.handle, connected: !!a.connection_ref, channelRef: a.channel_ref,
+        chromeName: a.chrome_name, chromeProfile: a.chrome_profile, route: a.route, campaignIds: links.filter(l => l.account_id === a.id).map(l => l.campaign_id) })),
+      clips: this.all('SELECT * FROM clips ORDER BY id').map(c => ({ id: c.id, campaignId: c.campaign_id, title: c.title, postTitle: c.post_title, caption: c.caption ?? '', status: c.status, seconds: c.seconds, hasFile: !!c.file_path, file: c.file_path ? basename(c.file_path) : null,
+        checks: Object.fromEntries(checks.filter(k => k.clip_id === c.id).map(k => [k.rule_id, k.result])) })),
+      posts: this.all('SELECT * FROM posts ORDER BY id').map(p => ({ id: p.id, clipId: p.clip_id, accountId: p.account_id, status: p.status, route: p.route, url: p.url, failNote: p.fail_note, reviewNote: p.review_note,
+        draftSentAt: toMs(p.draft_sent_at), dueAt: toMs(p.due_at), postedAt: toMs(p.posted_at), submittedAt: toMs(p.submitted_at), review: p.review, platformViews: pv.get(p.id) ?? null, crViews: cv.get(p.id) ?? null, paidUsd: paid.get(p.id) ?? 0 })),
+      videos: this.all('SELECT * FROM channel_videos ORDER BY published_at DESC').map(v => ({ accountId: v.account_id, videoId: v.video_id, file: v.file, title: v.title, privacy: v.privacy, publishedAt: toMs(v.published_at), views: v.views, seenAt: toMs(v.seen_at)! })),
+    };
+  }
+  snapshots(): L.Snapshot[] { return this.all("SELECT post_id, views, taken_at FROM view_snapshots WHERE source = 'platform'").map(r => ({ postId: r.post_id, views: r.views, at: toMs(r.taken_at)! })); }
+  private save(key: string, v: unknown) { this.run('INSERT INTO settings(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', key, JSON.stringify(v)); }
+  setting(key: string) { const r = this.one('SELECT value FROM settings WHERE key = ?', key); return r ? JSON.parse(r.value) : null; }
+
+  /** Posting times on this Mac's clock, and the times Claude's scheduled runs were last set to. */
+  times(): string[] { return this.setting('times') ?? ['12:00', '17:00', '22:00']; }
+
+  /** The campaign's folder on this Mac, or null if it isn't set or isn't there. */
+  private root(campaignId: number) { const f = this.one('SELECT folder FROM campaigns WHERE id = ?', campaignId)?.folder; return f && existsSync(home(f)) ? realpathSync(home(f)) : null; }
+  /** Finished videos in the campaign's folder that aren't clips yet, newest first. */
+  files(campaignId: number) {
+    const c = this.one('SELECT folder FROM campaigns WHERE id = ?', campaignId); if (!c?.folder) return [];
+    const root = this.root(campaignId) ?? no(`The folder ${c.folder} doesn't exist.`), w = this.world(), used = new Set(this.all('SELECT file_path FROM clips WHERE file_path IS NOT NULL').map(r => r.file_path));
+    return F.videosIn(root).filter((f, i, all) => !used.has(f) && all.findIndex(x => basename(x) === basename(f)) === i)
+      .map(f => ({ name: basename(f), at: statSync(f).mtimeMs, mb: Math.round(statSync(f).size / 1e6), on: w.accounts.filter(a => L.liveCopy({ file: basename(f) } as L.Clip, a.id, w)).map(a => a.platform) })).sort((a, b) => b.at - a.at);
+  }
+  private filePath(campaignId: number, name: string) {
+    const c = this.one('SELECT folder FROM campaigns WHERE id = ?', campaignId); if (!c?.folder) no('Set the folder for this campaign first.');
+    if (basename(name) !== name || !F.isVideo(name)) no('Pick a video from the campaign folder.');
+    const root = this.root(campaignId) ?? no(`The folder ${c!.folder} doesn't exist.`), full = F.videosIn(root).find(f => basename(f) === name) ?? no(`${name} isn't in the folder any more.`);
+    const real = realpathSync(full); if (!real.startsWith(root + sep)) no('That file is outside the campaign folder.');
+    if (this.one('SELECT 1 FROM clips WHERE file_path IN (?, ?)', real, F.homeFor(root, real))) no('That video is already a clip.');
+    return { root, file: real };
+  }
+  /** Writes README.md and every details.md, and finds videos whose folder was renamed in Finder. */
+  records(now = Date.now()) {
+    for (const c of this.all('SELECT id FROM campaigns')) {
+      const root = this.root(c.id); if (!root) continue;
+      const files = F.videosIn(root), rows = this.all('SELECT id, file_path FROM clips WHERE campaign_id = ? AND file_path IS NOT NULL', c.id);
+      for (const r of rows.filter(r => !existsSync(r.file_path))) { const at = files.filter(f => basename(f) === basename(r.file_path) && !rows.some(x => x.file_path === f)); if (at.length === 1) { this.run('UPDATE clips SET file_path=? WHERE id=?', at[0], r.id); r.file_path = at[0]; } }
+      const w = this.world(), camp = w.campaigns.find(x => x.id === c.id)!, videos = files.map(file => ({ file, clip: w.clips.find(x => x.id === rows.find(r => r.file_path === file)?.id) ?? null })).sort((a, b) => basename(a.file).localeCompare(basename(b.file)));
+      for (const v of videos) if (dirname(v.file) !== root) F.writeRecord(join(dirname(v.file), 'details.md'), F.details(v.clip, v.file, camp, w, now));
+      F.writeRecord(join(root, 'README.md'), F.overview(camp, videos, root, w, now));
+    }
+  }
+  private recheck(clipId: number) {
+    const clip = this.one('SELECT * FROM clips WHERE id = ?', clipId)!;
+    for (const r of this.all('SELECT * FROM rules WHERE campaign_id = ?', clip.campaign_id)) {
+      const res = L.autoCheck(r.auto, { caption: clip.caption ?? '', seconds: clip.seconds });
+      if (res) this.setCheck(clipId, r.id, res, 'system');
+    }
+  }
+  private setCheck(clipId: number, ruleId: number, result: string, by: string, note: string | null = null) {
+    this.run('INSERT INTO clip_checks(clip_id, rule_id, result, checked_by, note) VALUES(?,?,?,?,?) ON CONFLICT(clip_id, rule_id) DO UPDATE SET result = excluded.result, checked_by = excluded.checked_by, note = excluded.note', clipId, ruleId, result, by, note);
+  }
+  private queue(clip: L.Clip, w: L.World, ids: number[], now: number, at: unknown = null) {
+    const { go, skip } = L.planPosts(clip, w, ids, now);
+    if (!go.length) no(skip[0]?.why ?? 'Pick at least one channel that doesn\'t have this clip yet.');
+    for (const g of go) this.run("INSERT INTO posts(clip_id, account_id, status, route, due_at) VALUES(?,?,'queued',?,?)", clip.id, g.account.id, g.route, dueTime(at, w, g.account.id, now));
+    return { queued: go.map(g => `${g.account.platform} ${g.account.handle} (${g.route})`), skipped: skip.map(s => `${s.account.handle}: ${s.why}`) };
+  }
+
+  act(name: string, p: Input, devices: L.Device[] = [], now = Date.now()): any {
+    const fn = this.actions[name]; if (!fn) no(`There is no action called ${name}.`);
+    this.db.exec('BEGIN IMMEDIATE');
+    try { const out = fn!(p, this.world(devices), now); this.db.exec('COMMIT'); return out ?? {}; }
+    catch (e: any) { this.db.exec('ROLLBACK'); if (/UNIQUE constraint/.test(e.message)) throw new Refused(/posts\.url/.test(e.message) ? 'That link is already saved on another post.' : 'That already exists.'); if (/constraint|cannot be bound/i.test(e.message)) throw new Refused('Something in that form isn\'t valid.'); throw e; }
+  }
+
+  actions: Record<string, (p: Input, w: L.World, now: number) => any> = {
+    'campaign.save': (p, w) => {
+      if (p.id) p = { ...need(w.campaigns, p.id, 'campaign'), ...p }; // an edit keeps whatever it doesn't mention
+      const n = (v: any) => (v === '' || v == null ? null : Number(v)); const name = String(p.name ?? '').trim(); if (!name) no('Give the campaign a name.');
+      for (const k of ['rateUsd', 'minViews', 'maxPayUsd', 'feePct', 'submitWithinMin']) { const v = n(p[k]); if (v !== null && !(v >= 0)) no('Pay numbers must be zero or more.'); }
+      if (p.sourceUrl && !/^https:\/\//.test(p.sourceUrl)) no('The campaign link must start with https://');
+      const v = [name, p.sourceUrl || null, p.briefText || null, p.payModel || 'cpm', n(p.rateUsd), n(p.minViews) ?? 0, n(p.maxPayUsd), n(p.feePct) ?? 10, n(p.submitWithinMin) || 30, p.folder || null, p.captionTemplate || null, p.multiChannel === false || p.multiChannel === 'false' ? 0 : 1];
+      if (p.id) { this.run('UPDATE campaigns SET name=?, source_url=?, brief_text=?, pay_model=?, rate_usd=?, min_views=?, max_pay_usd=?, fee_pct=?, submit_within_min=?, folder=?, caption_template=?, multi_channel=? WHERE id=?', ...v, p.id); return { id: p.id }; }
+      return { id: this.run("INSERT INTO campaigns(name, source_url, brief_text, pay_model, rate_usd, min_views, max_pay_usd, fee_pct, submit_within_min, folder, caption_template, multi_channel, status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'draft')", ...v) };
+    },
+    'campaign.status': (p, w) => { const c = need(w.campaigns, p.id, 'campaign'); if (p.status === 'active' && (!c.rules.length || c.rules.some(r => !r.confirmed))) no('Add the rules and confirm them first.'); this.run('UPDATE campaigns SET status=? WHERE id=?', p.status, c.id); },
+    'rule.save': (p, w) => {
+      const c = need(w.campaigns, p.campaignId, 'campaign'), text = String(p.text ?? '').trim(); if (!text) no('Write the rule.');
+      if (p.auto && !/^(caption:\S+|seconds:\d+-\d+)$/.test(p.auto)) no('An automatic check looks like caption:#DEMO or seconds:20-60.');
+      const id = p.id ? (this.run('UPDATE rules SET kind=?, text=?, auto=?, confirmed=0 WHERE id=? AND campaign_id=?', p.kind, text, p.auto || null, p.id, c.id), p.id) : this.run('INSERT INTO rules(campaign_id, kind, text, auto) VALUES(?,?,?,?)', c.id, p.kind, text, p.auto || null);
+      this.run("DELETE FROM clip_checks WHERE rule_id = ? AND clip_id IN (SELECT id FROM clips WHERE status = 'review')", id);
+      w.clips.filter(x => x.campaignId === c.id && x.status === 'review').forEach(x => this.recheck(x.id));
+      return { id };
+    },
+    'rule.delete': p => { this.run('DELETE FROM rules WHERE id=?', p.id); },
+    'rules.confirm': (p, w) => { const c = need(w.campaigns, p.campaignId, 'campaign'); if (!c.rules.length) no('Add at least one rule first.'); this.run('UPDATE rules SET confirmed=1 WHERE campaign_id=?', c.id); if (c.status === 'draft') this.run("UPDATE campaigns SET status='active' WHERE id=?", c.id); },
+    'account.save': (p, w) => {
+      if (p.id) { const old = need(w.accounts, p.id, 'account'); p = { ...old, ...(p.chromeName !== undefined && p.chromeName !== old.chromeName ? { chromeProfile: null } : {}), ...p }; } // a new profile name doesn't keep the old one's path
+      const handle = String(p.handle ?? '').trim(); if (!handle) no('Add the account name.');
+      if (!(p.platform in HOSTS)) no('Pick a platform.');
+      const name = String(p.chromeName ?? '').trim() || null; let dir = String(p.chromeProfile ?? '').trim().replace(/\/+$/, '').split('/').pop() || null; // the whole Profile Path is fine too
+      if (dir && !/^(Default|Profile \d+)$/.test(dir)) no('That isn\'t a Profile Path. It ends in "Default" or "Profile" and a number.');
+      if (name && dir) this.run('UPDATE accounts SET chrome_profile=? WHERE chrome_name=?', dir, name); // one profile, one folder, for every account in it
+      if (name && !dir) dir = w.accounts.find(a => a.chromeName === name && a.chromeProfile)?.chromeProfile ?? null;
+      if (p.route && !L.routeOptions({ platform: p.platform, connected: true, chromeProfile: 'x' } as L.Account).some(o => o.route === p.route)) no('That platform can\'t post that way.');
+      let id = p.id;
+      if (id) { need(w.accounts, id, 'account'); this.run('UPDATE accounts SET handle=?, chrome_name=?, chrome_profile=?, route=? WHERE id=?', handle, name, dir, p.route || null, id); }
+      else id = this.run('INSERT INTO accounts(platform, handle, chrome_name, chrome_profile, route) VALUES(?,?,?,?,?)', p.platform, handle, name, dir, p.route || null);
+      if (p.channelRef && !/^UC[\w-]{22}$/.test(p.channelRef)) no('That isn\'t a YouTube channel id.'); this.run('UPDATE accounts SET channel_ref=? WHERE id=?', p.channelRef || null, id);
+      this.run('DELETE FROM campaign_accounts WHERE account_id=?', id);
+      for (const c of p.campaignIds ?? []) this.run('INSERT INTO campaign_accounts(campaign_id, account_id) VALUES(?,?)', c, id);
+      const saved = this.world().accounts.find(x => x.id === Number(id)); if (p.route && saved) this.run("UPDATE posts SET route=? WHERE account_id=? AND status='queued'", L.routeFor(saved, w.devices), id); // waiting posts follow the new choice
+      return { id };
+    },
+    'account.connect': (p, w) => { need(w.accounts, p.id, 'account'); this.run('UPDATE accounts SET connection_ref=? WHERE id=?', p.connectionRef || null, p.id); },
+    /** Everything on a channel right now, read by Claude. Replaces what was saved for it, but keeps file names it already knew. */
+    'channel.sync': (p, w, now) => {
+      const a = need(w.accounts, p.id, 'account'); if (!Array.isArray(p.videos)) no('Send the whole list of videos on the channel.');
+      this.run('DELETE FROM channel_videos WHERE account_id=?', a.id);
+      for (const v of p.videos) {
+        const at = v.publishedAt ? Date.parse(v.publishedAt) : null; if (at !== null && Number.isNaN(at)) no(`The date on ${v.videoId} isn't valid.`);
+        this.run('INSERT INTO channel_videos(account_id, video_id, file, title, privacy, published_at, views, seen_at) VALUES(?,?,?,?,?,?,?,?)', a.id, v.videoId, v.file || w.videos!.find(o => o.accountId === a.id && o.videoId === v.videoId)?.file || null, String(v.title ?? ''), v.privacy, at === null ? null : toSql(at), v.views ?? null, toSql(now));
+        const mine = v.privacy === 'private' || v.views == null ? null : w.posts.find(x => x.accountId === a.id && x.status === 'posted' && x.url?.includes(v.videoId));
+        if (mine && mine.platformViews !== v.views) this.run("INSERT INTO view_snapshots(post_id, source, views, taken_at) VALUES(?,'platform',?,?)", mine.id, v.views, toSql(now));
+      }
+      const after = this.world(); return { videos: p.videos.length, duplicates: after.clips.filter(c => L.isDuplicate(c, after)).map(c => c.title) };
+    },
+    'times.save': p => {
+      const t = [...new Set<string>((p.times ?? []).filter(Boolean))].sort(); if (!t.length || t.length > 6) no('Pick between one and six posting times.');
+      if (t.some(x => !/^([01]\d|2[0-3]):[0-5]\d$/.test(x))) no('A time looks like 17:00.');
+      this.save('times', t);
+    },
+    /** Claude saves this after setting its scheduled runs, so the Calendar can say whether they match. */
+    'runs.set': p => { this.save('runs', p.times ?? []); },
+    'clip.idea': (p, w) => { const c = need(w.campaigns, p.campaignId, 'campaign'), t = String(p.title ?? '').trim(); if (!t) no('Give the clip a title.'); return { id: this.run('INSERT INTO clips(campaign_id, title, caption) VALUES(?,?,?)', c.id, t, caption(c, t)) }; },
+    'clip.file': (p, w, now) => {
+      const old = p.id ? need(w.clips, p.id, 'clip') : null, campaignId = old?.campaignId ?? p.campaignId, c = need(w.campaigns, campaignId, 'campaign');
+      if (old && !['idea', 'editing', 'rendering'].includes(old.status)) no('Send the clip back to editing before changing its video.');
+      const { root, file } = this.filePath(c.id, String(p.file)), to = F.homeFor(root, file), name = F.bare(file), { seconds } = this.probe(file), notes = F.readNotes(file);
+      // A title that came from another video must not stay on this one.
+      const stale = old && old.title !== name && F.videosIn(root).some(f => F.bare(f) === old.title), title = old && !stale ? old.title : name;
+      let id = old?.id;
+      if (id) { this.run("UPDATE clips SET file_path=?, seconds=?, status='review' WHERE id=?", to, seconds, id); if (stale) this.run('UPDATE clips SET title=?, caption=?, post_title=NULL WHERE id=?', title, caption(c, title), id); this.run('DELETE FROM clip_checks WHERE clip_id=?', id); }
+      else id = this.run("INSERT INTO clips(campaign_id, title, caption, file_path, seconds, status, created_at) VALUES(?,?,?,?,?,'review',?)", c.id, title, caption(c, title), to, seconds, toSql(now));
+      if (notes.description) this.run('UPDATE clips SET caption=? WHERE id=?', notes.description, id);
+      if (notes.title) this.run('UPDATE clips SET post_title=? WHERE id=?', notes.title.slice(0, 100), id);
+      F.moveIn(root, file); // last, so a refused clip leaves the file where it was
+      this.recheck(id); return { id };
+    },
+    'clip.save': (p, w) => { const c = need(w.clips, p.id, 'clip'); if (['approved', 'rejected'].includes(c.status) && !L.isDuplicate(c, w)) no('An approved clip can\'t be changed.'); const t = String(p.title ?? c.title).trim(); if (!t) no('Give the clip a title.'); const yt = String(p.postTitle ?? c.postTitle ?? '').trim(); if (yt.length > 100) no('A YouTube title can be 100 characters at most.'); this.run('UPDATE clips SET title=?, caption=?, post_title=? WHERE id=?', t, String(p.caption ?? c.caption), yt || null, c.id); this.recheck(c.id); },
+    /** Gives every loose video in the campaign folder its own folder. Leaves ones still being saved. */
+    'folder.tidy': (p, w, now) => {
+      const c = need(w.campaigns, p.campaignId, 'campaign'), root = this.root(c.id) ?? no('Set the folder for this campaign first.'), undo: (() => void)[] = [], moved: string[] = [];
+      try { for (const f of F.loose(root)) { const to = F.homeFor(root, f); if (now - statSync(f).mtimeMs < 2 * L.MIN || now - statSync(f).ctimeMs < 2 * L.MIN || realpathSync(f) !== f || existsSync(to)) continue; undo.push(F.moveIn(root, f)); this.run('UPDATE clips SET file_path=? WHERE file_path=?', to, f); moved.push(basename(f)); } }
+      catch (e) { undo.reverse().forEach(u => u()); throw e; }
+      return { moved };
+    },
+    'clip.move': (p, w) => {
+      const c = need(w.clips, p.id, 'clip'); if (p.to === 'approved' || p.to === 'review') no('Use approve, or add the finished video.');
+      if (!L.canMove(c.status, p.to)) no(`A clip can't go from ${c.status} to ${p.to}.`);
+      this.run('UPDATE clips SET status=? WHERE id=?', p.to, c.id);
+      if (c.status === 'review' && p.to === 'editing') { this.run('UPDATE clips SET file_path=NULL, seconds=NULL WHERE id=?', c.id); this.run('DELETE FROM clip_checks WHERE clip_id=?', c.id); }
+    },
+    'clip.reopen': (p, w) => {
+      const c = need(w.clips, p.id, 'clip'), posts = w.posts.filter(x => x.clipId === c.id); if (c.status !== 'approved') no('That clip isn\'t approved.');
+      if (posts.some(x => x.status !== 'queued')) no('Posting has already started, so the approval can\'t be taken back.');
+      this.run('DELETE FROM posts WHERE clip_id=?', c.id); this.run('DELETE FROM clip_checks WHERE clip_id=?', c.id); this.run("UPDATE clips SET status='review', approved_at=NULL WHERE id=?", c.id); this.recheck(c.id);
+    },
+    'clip.check': (p, w) => {
+      const c = need(w.clips, p.id, 'clip'), camp = need(w.campaigns, c.campaignId, 'campaign'); if (c.status !== 'review') no('Only clips in review are checked.');
+      const rules = p.ruleId === 'rest' ? camp.rules.filter(r => !r.auto && c.checks[r.id] !== 'pass' && c.checks[r.id] !== 'fail') : [need(camp.rules, p.ruleId, 'rule')];
+      for (const r of rules) { if (r.auto) no('The app checks that rule itself. Change the caption or the video.'); this.setCheck(c.id, r.id, p.result, p.by === 'system' ? 'system' : 'you', p.note ?? null); }
+    },
+    'clip.approve': (p, w, now) => {
+      const c = need(w.clips, p.id, 'clip'), why = L.approvalBlockers(c, need(w.campaigns, c.campaignId, 'campaign')); if (why.length) no(why.join(' '));
+      const out = this.queue(c, w, p.accountIds ?? [], now, p.at); this.run("UPDATE clips SET status='approved', approved_at=? WHERE id=?", toSql(now), c.id); return out;
+    },
+    'clip.add_channels': (p, w, now) => { const c = need(w.clips, p.id, 'clip'); if (c.status !== 'approved') no('Approve the clip first.'); return this.queue(c, w, p.accountIds ?? [], now, p.at); },
+    'post.schedule': (p, w, now) => { const x = need(w.posts, p.id, 'post'); if (x.status !== 'queued') no('Only a post that hasn\'t started can get a time.'); this.run('UPDATE posts SET due_at=? WHERE id=?', dueTime(p.at, w, x.accountId, now, x.id), x.id); },
+    'post.start': (p, w, now) => { const x = need(w.posts, p.id, 'post'); if (x.status !== 'queued') no(x.status === 'posting' ? 'This was already started. Check the channel before trying again.' : `This post is ${x.status}.`);
+      if (L.liveCopy(need(w.clips, x.clipId, 'clip'), x.accountId, w)) no('This video is already on that channel.');
+      const t = L.timing(x, now); if (t === 'wait') no('This post is set for later. Clear its time to post it now.'); if (t === 'late') no('It missed its time by over an hour. The user picks a new one.');
+      this.run("UPDATE posts SET status='posting' WHERE id=?", x.id); },
+    'post.draft_sent': (p, w, now) => { const x = need(w.posts, p.id, 'post'); if (!['queued', 'posting'].includes(x.status)) no(`This post is ${x.status}.`); this.run("UPDATE posts SET status='draft_sent', draft_sent_at=? WHERE id=?", toSql(now), x.id); },
+    'post.live': (p, w, now) => {
+      const x = need(w.posts, p.id, 'post'), a = need(w.accounts, x.accountId, 'account'); if (x.status === 'posted') no('This post already has a link.');
+      const url = postLink(p.url, a.platform);
+      const at = p.postedAt ? Number(p.postedAt) : now; if (!(at <= now + L.MIN)) no('The post time is in the future.');
+      this.run("UPDATE posts SET status='posted', url=?, posted_at=?, fail_note=NULL WHERE id=?", url, toSql(at), x.id);
+    },
+    'post.failed': (p, w) => { const x = need(w.posts, p.id, 'post'); if (x.status === 'posted') no('This post is already live.'); this.run("UPDATE posts SET status='failed', fail_note=? WHERE id=?", String(p.note ?? '').slice(0, 500) || null, x.id); },
+    'post.retry': (p, w) => { const x = need(w.posts, p.id, 'post'); if (!['failed', 'posting'].includes(x.status)) no('Only a failed or half-finished post can be tried again.'); this.run("UPDATE posts SET status='queued', fail_note=NULL, due_at=NULL, route=COALESCE(?, route) WHERE id=?", p.route ?? null, x.id); },
+    'post.cancel': (p, w) => { const x = need(w.posts, p.id, 'post'); if (!['queued', 'failed'].includes(x.status)) no('It may already be on the channel, so it can\'t be cancelled here.'); this.run('DELETE FROM posts WHERE id=?', x.id); },
+    'post.submitted': (p, w, now) => { const x = need(w.posts, p.id, 'post'); if (x.status !== 'posted') no('Post it and save the link first.'); if (x.submittedAt) no('Already submitted.'); this.run("UPDATE posts SET submitted_at=?, review='pending' WHERE id=?", toSql(now), x.id); },
+    'post.review': (p, w) => { const x = need(w.posts, p.id, 'post'); if (!x.submittedAt) no('Submit the link first.'); if (!['pending', 'approved', 'rejected'].includes(p.review)) no('Pick in review, approved or rejected.'); this.run('UPDATE posts SET review=?, review_note=? WHERE id=?', p.review, p.note || null, x.id); },
+    'post.views': (p, w, now) => { const x = need(w.posts, p.id, 'post'), v = Number(p.views); if (p.views === '' || !Number.isInteger(v) || v < 0) no('Views must be a whole number.'); if (x.status !== 'posted') no('This post isn\'t live yet.'); this.run('INSERT INTO view_snapshots(post_id, source, views, taken_at) VALUES(?,?,?,?)', x.id, p.source, v, toSql(now)); },
+    'post.payout': (p, w, now) => { const x = need(w.posts, p.id, 'post'), v = Number(p.netUsd); if (!(v > 0)) no('Enter what you were paid, after fees.'); this.run('INSERT INTO payouts(post_id, net_usd, paid_at) VALUES(?,?,?)', x.id, Math.round(v * 100) / 100, toSql(now)); },
+    'payout.undo_last': p => { this.run('DELETE FROM payouts WHERE id = (SELECT MAX(id) FROM payouts WHERE post_id = ?)', p.id); },
+    'box.status': (p, _w, now) => { this.save('box', { up: !!p.up, credits: Number(p.credits) || 0, at: now }); },
+  };
+}
+function need<T extends { id: number }>(list: T[], id: any, what: string): T { const x = list.find(i => i.id === Number(id)); if (!x) throw new Refused(`That ${what} doesn't exist.`); return x; }
+function postLink(link: unknown, platform: L.Platform): string {
+  let u: URL; try { u = new URL(String(link).trim()); } catch { return no('Paste the full link, starting with https://'); }
+  if (u.protocol !== 'https:' || !HOSTS[platform].some(h => u.hostname === h || u.hostname.endsWith('.' + h)) || u.pathname.length < 2) no(`That isn't a ${{ youtube: 'YouTube', tiktok: 'TikTok', instagram: 'Instagram' }[platform]} post link.`);
+  return u.href;
+}
+/** A picked time, as milliseconds or a date with its time zone. Empty means no time yet. */
+function dueTime(at: unknown, w: L.World, accountId: number, now: number, postId?: number): string | null {
+  if (at == null || at === '') return null;
+  const ms = typeof at === 'number' ? at : Date.parse(String(at)); if (Number.isNaN(ms)) no('That isn\'t a time.');
+  if (ms <= now) no('That time has passed. Pick a later one.'); if (ms > now + 60 * L.DAY) no('Pick a time in the next 60 days.');
+  if (w.posts.some(x => x.accountId === accountId && x.id !== postId && x.dueAt === ms)) no('Another clip already goes to that channel at that time.');
+  return toSql(ms);
+}
+const caption = (c: L.Campaign, title: string) => (c.captionTemplate || '{title}').replaceAll('{title}', title.replace(/^[A-Z]{2,5} \d+ - /, ''));

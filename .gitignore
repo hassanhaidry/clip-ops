@@ -1,0 +1,10 @@
+.env*
+*.db
+*.db-*
+media/
+node_modules/
+.DS_Store
+.claude/
+data/
+dist/
+CLAUDE.local.md

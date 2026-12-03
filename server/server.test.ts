@@ -1,0 +1,121 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Store } from './store.ts';
+import { DAY, HOUR, MIN, nextRunStep } from '../logic/logic.ts';
+
+function setup() {
+  const dir = mkdtempSync(join(tmpdir(), 'clipops-')), s = new Store(':memory:', () => ({ seconds: 30 }));
+  writeFileSync(join(dir, 'DEMO 07 - Test.mp4'), 'x'); writeFileSync(join(dir, 'notes.txt'), 'x'); symlinkSync('/etc/hosts', join(dir, 'sneaky.mp4'));
+  const c = s.act('campaign.save', { name: 'C', rateUsd: .65, minViews: 5000, maxPayUsd: 500, folder: dir, captionTemplate: '{title}\n#DEMO' }).id;
+  s.act('rule.save', { campaignId: c, kind: 'must', text: 'tag', auto: 'caption:#DEMO' }); s.act('rule.save', { campaignId: c, kind: 'must_not', text: 'logos' });
+  const yt = s.act('account.save', { platform: 'youtube', handle: '@y', campaignIds: [c] }).id, tt = s.act('account.save', { platform: 'tiktok', handle: '@t', campaignIds: [c] }).id;
+  s.act('account.connect', { id: yt, connectionRef: 'ca_1' });
+  return { s, c, yt, tt };
+}
+test('a clip goes from a file to paid, and every gate holds', () => {
+  const { s, c, yt, tt } = setup(), no = (a: string, d: object, why: RegExp) => assert.throws(() => s.act(a, d), why);
+  assert.deepEqual(s.files(c).map(f => f.name).sort(), ['DEMO 07 - Test.mp4', 'sneaky.mp4']);
+  no('clip.file', { campaignId: c, file: '../x.mp4' }, /Pick a video/); no('clip.file', { campaignId: c, file: 'sneaky.mp4' }, /outside/);
+  const id = s.act('clip.file', { campaignId: c, file: 'DEMO 07 - Test.mp4' }).id, clip = () => s.world().clips[0];
+  assert.deepEqual([clip().caption, clip().status, Object.values(clip().checks)], ['Test\n#DEMO', 'review', ['pass']]);
+  no('clip.approve', { id, accountIds: [yt] }, /not active.*Confirm.*Needs your eye/); no('clip.move', { id, to: 'approved' }, /approve/);
+  s.act('rules.confirm', { campaignId: c }); s.act('clip.check', { id, ruleId: 'rest', result: 'pass' });
+  s.act('clip.save', { id, caption: 'no tag' }); no('clip.approve', { id, accountIds: [yt] }, /Breaks a rule/); s.act('clip.save', { id, caption: 'x #DEMO' });
+  no('clip.approve', { id, accountIds: [] }, /Pick at least/); assert.equal(clip().status, 'review');
+  s.act('clip.approve', { id, accountIds: [yt, tt] }); no('clip.add_channels', { id, accountIds: [yt] }, /doesn't have/);
+  const [a, b] = s.world().posts; assert.deepEqual([a.route, b.route], ['api', 'manual']);
+  assert.equal(nextRunStep(s.world(), id, Date.now())!.do, 'post'); s.act('post.start', { id: a.id }); no('post.start', { id: a.id }, /already started/);
+  assert.equal(nextRunStep(s.world(), id, Date.now())!.do, 'check'); no('post.cancel', { id: a.id }, /may already/);
+  no('post.live', { id: a.id, url: 'https://evil.com/youtube.com/x' }, /isn't a YouTube/); no('post.live', { id: a.id, url: 'https://notyoutube.com/x' }, /isn't a/); no('post.submitted', { id: a.id }, /Post it/);
+  s.act('post.live', { id: a.id, url: 'https://youtube.com/shorts/abc' }); assert.equal(nextRunStep(s.world(), id, Date.now())!.do, 'submit');
+  s.act('post.submitted', { id: a.id }); assert.equal(nextRunStep(s.world(), id, Date.now()), null);
+  s.act('post.views', { id: a.id, source: 'platform', views: 10 }); s.act('post.views', { id: a.id, source: 'platform', views: 25 }); no('post.views', { id: a.id, source: 'platform', views: '' }, /whole/);
+  s.act('post.review', { id: a.id, review: 'approved' }); s.act('post.payout', { id: a.id, netUsd: 5.85 });
+  const p = s.world().posts[0]; assert.deepEqual([p.platformViews, p.crViews, p.paidUsd, p.review], [25, null, 5.85, 'approved']);
+  assert.ok(Math.abs(p.postedAt! - Date.now()) < MIN, 'times survive the trip through the database');
+});
+test('a changed rule must be confirmed and checked again', () => {
+  const { s, c } = setup(), id = s.act('clip.file', { campaignId: c, file: 'DEMO 07 - Test.mp4' }).id; s.act('rules.confirm', { campaignId: c }); s.act('clip.check', { id, ruleId: 'rest', result: 'pass' });
+  const r = s.world().campaigns[0].rules[1]; s.act('rule.save', { ...r, campaignId: c, text: 'logos or text' });
+  assert.equal(s.world().clips[0].checks[r.id], undefined); assert.equal(s.world().campaigns[0].rules[1].confirmed, false);
+});
+test('a first start is empty, and backups are kept to 14', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'clipops-')), s = new Store(dir);
+  const w = s.world(); assert.deepEqual([w.campaigns.map(c => [c.name, c.status]), w.accounts, w.clips, w.posts], [[], [], [], []]);
+  for (let i = 0; i < 16; i++) s.backup(Date.now() + i * DAY);
+  const { readdirSync } = await import('node:fs'); assert.equal(readdirSync(join(dir, 'backups')).length, 14);
+});
+
+test('an edit keeps the fields it does not mention', () => {
+  const { s, c, yt } = setup();
+  s.act('campaign.save', { id: c, rateUsd: 3 }); s.act('account.save', { id: yt, chromeProfile: 'Profile 2' });
+  const camp = s.world().campaigns.find(x => x.id === c)!, a = s.world().accounts.find(x => x.id === yt)!;
+  assert.deepEqual([camp.name, camp.rateUsd, camp.maxPayUsd, camp.captionTemplate], ['C', 3, 500, '{title}\n#DEMO']);
+  assert.deepEqual([a.handle, a.chromeProfile, a.campaignIds, a.connected], ['@y', 'Profile 2', [c], true]);
+});
+
+test('a Chrome profile takes your own name for it and a pasted path', () => {
+  const { s, c, yt, tt } = setup(), get = (id: number) => { const a = s.world().accounts.find(x => x.id === id)!; return [a.chromeName, a.chromeProfile]; };
+  s.act('account.save', { id: yt, chromeName: 'Clips profile' }); assert.deepEqual(get(yt), ['Clips profile', null]);
+  s.act('account.save', { id: tt, chromeName: 'Clips profile', chromeProfile: '/Users/x/Library/Application Support/Google/Chrome/Profile 3' });
+  assert.deepEqual([get(yt), get(tt)], [['Clips profile', 'Profile 3'], ['Clips profile', 'Profile 3']]);
+  const ig = s.act('account.save', { platform: 'instagram', handle: '@i', chromeName: 'Clips profile', campaignIds: [c] }).id; assert.deepEqual(get(ig), ['Clips profile', 'Profile 3']);
+  s.act('account.save', { id: ig, chromeName: 'Other' }); assert.deepEqual(get(ig), ['Other', null]);
+  assert.throws(() => s.act('account.save', { id: yt, chromeProfile: '--bad' }), /isn't a Profile Path/);
+});
+
+test('a swapped video brings its own title, and an approval can be taken back until posting starts', () => {
+  const { s, c, yt } = setup(), clip = () => s.world().clips[0], dir = s.world().campaigns[0].folder!; writeFileSync(join(dir, 'DEMO 08 - Other.mp4'), 'x');
+  const id = s.act('clip.file', { campaignId: c, file: 'DEMO 07 - Test.mp4' }).id, ok = () => { s.act('clip.check', { id, ruleId: 'rest', result: 'pass' }); s.act('clip.approve', { id, accountIds: [yt] }); };
+  s.act('rules.confirm', { campaignId: c }); s.act('clip.move', { id, to: 'editing' }); s.act('clip.file', { id, file: 'DEMO 08 - Other.mp4' });
+  assert.deepEqual([clip().title, clip().caption, clip().file], ['DEMO 08 - Other', 'Other\n#DEMO', 'DEMO 08 - Other.mp4']);
+  ok(); s.act('clip.reopen', { id }); assert.deepEqual([clip().status, s.world().posts.length, Object.values(clip().checks)], ['review', 0, ['pass']]);
+  ok(); s.act('post.start', { id: s.world().posts[0].id }); assert.throws(() => s.act('clip.reopen', { id }), /already started/);
+  const idea = s.act('clip.idea', { campaignId: c, title: 'My own title' }).id; s.act('clip.file', { id: idea, file: 'DEMO 07 - Test.mp4' });
+  assert.equal(s.world().clips.find(x => x.id === idea)!.title, 'My own title');
+});
+
+test('Chrome route: pick a time, start just before it, go live', () => {
+  const { s, c, yt, tt } = setup(), now = Date.now(), no = (a: string, d: object, why: RegExp) => assert.throws(() => s.act(a, d), why), post = () => s.world().posts[0];
+  s.act('account.connect', { id: yt, connectionRef: null }); s.act('account.save', { id: yt, chromeName: 'Me', chromeProfile: 'Profile 2', channelRef: 'UC' + 'a'.repeat(22) });
+  const id = s.act('clip.file', { campaignId: c, file: 'DEMO 07 - Test.mp4' }).id; s.act('rules.confirm', { campaignId: c }); s.act('clip.check', { id, ruleId: 'rest', result: 'pass' });
+  no('clip.approve', { id, accountIds: [yt], at: now - HOUR }, /passed/); s.act('clip.approve', { id, accountIds: [yt], at: now + 48 * HOUR }); assert.deepEqual([post().route, post().dueAt! - now > 47 * HOUR], ['chrome', true]);
+  no('post.start', { id: post().id }, /set for later/); s.act('post.schedule', { id: post().id, at: now + 5 * MIN }); s.act('post.start', { id: post().id });
+  assert.equal(post().status, 'posting'); no('post.schedule', { id: post().id, at: now + 3 * HOUR }, /hasn't started/); no('clip.reopen', { id }, /already started/);
+  s.act('post.live', { id: post().id, url: 'https://www.youtube.com/shorts/abc', postedAt: now }); assert.equal(post().status, 'posted');
+  s.act('channel.sync', { id: yt, videos: [{ videoId: 'abc', file: 'DEMO 07 - Test.mp4', title: 'T', privacy: 'public', views: 12 }] }); assert.equal(post().platformViews, 12);
+  s.act('channel.sync', { id: yt, videos: [{ videoId: 'abc', title: 'T', privacy: 'public', views: 20 }] }); assert.deepEqual([s.world().videos![0].file, post().platformViews], ['DEMO 07 - Test.mp4', 20]);
+  assert.deepEqual([s.files(c).find(f => f.name.includes('07')), s.world().accounts.find(a => a.id === tt)!.channelRef], [undefined, null]);
+  no('times.save', { times: ['25:00'] }, /looks like/); s.act('times.save', { times: ['18:00', '', '09:30', '18:00'] }); assert.deepEqual(s.times(), ['09:30', '18:00']);
+});
+test('an older database is upgraded without losing a row', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'clipops-')); mkdirSync(join(dir, 'backups'));
+  const old = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8').replace(/CREATE TABLE channel_videos[\s\S]*?\n\);/, '').replace(/^ {2}(due_at|multi_channel|channel_ref) .*\n/gm, '').replaceAll("'chrome',", '').replace("'scheduled','draft_sent'", "'draft_sent'");
+  const db = new DatabaseSync(join(dir, 'clipops.db')); db.exec(old); assert.ok(!/due_at|channel_videos/.test(old));
+  db.exec("INSERT INTO campaigns(id,name) VALUES(3,'DEMO'); INSERT INTO rules(campaign_id,kind,text) VALUES(3,'must','x'); INSERT INTO accounts(id,platform,handle,chrome_profile) VALUES(5,'youtube','@y','Profile 2'); INSERT INTO campaign_accounts VALUES(3,5); INSERT INTO clips(id,campaign_id,title) VALUES(7,3,'t'); INSERT INTO posts(id,clip_id,account_id,route) VALUES(9,7,5,'api'); INSERT INTO view_snapshots(post_id,source,views) VALUES(9,'platform',4)"); db.close();
+  for (const s of [new Store(dir), new Store(dir)]) { const w = s.world(); assert.deepEqual([w.campaigns[0].id, w.campaigns[0].multiChannel, w.campaigns[0].rules.length, w.accounts[0].campaignIds, w.posts[0].id, w.posts[0].platformViews, w.posts[0].dueAt], [3, true, 1, [3], 9, 4, null]); s.act('account.save', { id: 5, route: 'chrome' }); s.db.close(); }
+});
+test('every video gets its own folder, with its text and its history beside it', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'clipops-'))), s = new Store(':memory:', () => ({ seconds: 30 })), put = (f: string, t = 'x') => writeFileSync(join(dir, f), t), old = new Date(Date.now() - HOUR);
+  const c = s.act('campaign.save', { name: 'C', folder: dir, captionTemplate: '{title} #DEMO' }).id, yt = s.act('account.save', { platform: 'youtube', handle: '@y', campaignIds: [c] }).id, read = (...p: string[]) => readFileSync(join(dir, ...p), 'utf8');
+  s.act('rule.save', { campaignId: c, kind: 'must', text: 'tag', auto: 'caption:#DEMO' }); s.act('rules.confirm', { campaignId: c });
+  put('DEMO 07 - New.mp4', 'v1'); put('DEMO 07 - New.md', '# notes\n\n## Title\nThe real title | one\n\n## Description\nLine one\n\n#DEMO #x\n\n## Source\nabc 1:00'); put('DEMO 08 - Other.mp4'); put('README.md', 'mine');
+  const id = s.act('clip.file', { campaignId: c, file: 'DEMO 07 - New.mp4' }).id, clip = () => s.world().clips.find(x => x.id === id)!, F7 = 'Video 07 - New';
+  assert.deepEqual([clip().postTitle, clip().caption, clip().file], ['The real title | one', 'Line one\n\n#DEMO #x', 'DEMO 07 - New.mp4']);
+  assert.deepEqual(readdirSync(join(dir, F7)).sort(), ['DEMO 07 - New.md', 'DEMO 07 - New.mp4']); assert.deepEqual(s.files(c).map(f => f.name), ['DEMO 08 - Other.mp4']);
+  s.records(); assert.equal(read('README.md'), 'mine', 'a file someone else wrote is left alone'); rmSync(join(dir, 'README.md')); s.records(); assert.match(read(F7, 'details.md'), /## Title\n\nThe real title[\s\S]*Nowhere yet/); assert.match(read('README.md'), /DEMO 08 - Other\.mp4 \(no folder yet\)/);
+  // a new version: the old one is kept
+  s.act('clip.move', { id, to: 'editing' }); put('DEMO 07 - New.mp4', 'v2'); s.act('clip.file', { id, file: 'DEMO 07 - New.mp4' }); assert.equal(read(F7, 'DEMO 07 - New.mp4'), 'v2'); assert.equal(readdirSync(join(dir, F7, 'Old versions')).length, 1);
+  // posted: the history says where and when
+  s.act('clip.approve', { id, accountIds: [yt] }); const p = s.world().posts[0].id; s.act('post.live', { id: p, url: 'https://youtube.com/shorts/abc' }); s.records();
+  assert.match(read(F7, 'details.md'), /\| YouTube \| @y \| .*20\d\d.* \| The real title \\\| one \| https:\/\/youtube.com\/shorts\/abc \| Not yet/); assert.match(read('README.md'), /Video 07 - New \| Posted, not submitted yet \| YouTube \| @y/);
+  // a folder renamed in Finder is found again
+  renameSync(join(dir, F7), join(dir, 'Seven')); s.records(); assert.equal(s.one('SELECT file_path FROM clips WHERE id=?', id)!.file_path, join(dir, 'Seven', 'DEMO 07 - New.mp4'));
+  // tidy: only finished files, and nothing is ever replaced
+  assert.deepEqual(s.act('folder.tidy', { campaignId: c }).moved, [], 'still being saved'); utimesSync(join(dir, 'DEMO 08 - Other.mp4'), old, old);
+  assert.deepEqual(s.act('folder.tidy', { campaignId: c }, [], Date.now() + 5 * MIN).moved, ['DEMO 08 - Other.mp4']); assert.ok(existsSync(join(dir, 'Video 08 - Other', 'DEMO 08 - Other.mp4')));
+});

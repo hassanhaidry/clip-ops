@@ -1,0 +1,322 @@
+// Clip Ops rules. Pure functions: no database, no network, no clock of their own.
+// Times are milliseconds since 1970; pass `now` in.
+
+export type Platform = 'youtube' | 'instagram' | 'tiktok';
+export type Check = 'pass' | 'fail' | 'unsure';
+export type ClipStatus = 'idea' | 'editing' | 'rendering' | 'review' | 'approved' | 'rejected';
+
+export interface Rule { id: number; kind: 'must' | 'must_not'; text: string; confirmed: boolean; auto?: string | null }
+export interface Campaign {
+  id: number; name: string; payModel: 'cpm' | 'per_post' | 'retainer' | 'pool';
+  rateUsd: number; minViews: number; maxPayUsd: number | null; feePct: number;
+  submitWithinMin: number; status: 'draft' | 'active' | 'paused' | 'ended'; rules: Rule[];
+  sourceUrl?: string | null; briefText?: string | null; folder?: string | null; captionTemplate?: string | null;
+  multiChannel?: boolean;   // false = one clip may go to one channel only
+}
+export interface Account { id: number; platform: Platform; handle: string; connected: boolean; campaignIds: number[]; route?: Route | null; channelRef?: string | null; chromeName?: string | null; chromeProfile?: string | null }
+/** A video that is really on a channel, as last seen. */
+export interface ChannelVideo { accountId: number; videoId: string; file: string | null; title: string; privacy: 'public' | 'unlisted' | 'scheduled' | 'private'; publishedAt: number | null; views: number | null; seenAt: number }
+export interface Device { id: number; kind: 'iphone' | 'ipad' | 'mac_chrome'; name: string; ready: boolean }
+export interface Clip {
+  id: number; campaignId: number; title: string; caption: string; postTitle?: string | null;
+  status: ClipStatus; checks: Record<number, Check>; seconds?: number | null; file?: string | null; hasFile?: boolean;
+}
+export interface Post {
+  id: number; clipId: number; accountId: number;
+  status: 'queued' | 'posting' | 'draft_sent' | 'posted' | 'failed';   // posting = started, not confirmed.
+  url: string | null; draftSentAt: number | null; postedAt: number | null; submittedAt: number | null;
+  review: 'not_submitted' | 'pending' | 'approved' | 'rejected';
+  platformViews: number | null; crViews: number | null; paidUsd: number; route?: Route | null; failNote?: string | null; reviewNote?: string | null;
+  dueAt?: number | null;   // the time you picked
+}
+export interface World { campaigns: Campaign[]; accounts: Account[]; clips: Clip[]; posts: Post[]; devices?: Device[]; videos?: ChannelVideo[] }
+
+export const MIN = 60_000;
+export const HOUR = 60 * MIN;
+export const DAY = 24 * HOUR;
+
+export const LIMITS = {
+  youtubePerDay: 100,      // per API project
+  instagramPerDay: 50,     // Meta's page says 50 and 100; the lower one is safe
+  tiktokOpenDrafts: 5,     // unfinished drafts in any 24 hours
+  viewGapPct: 10,          // ask for a look when the two view counts differ by more
+  earningDays: 40,         // 30 days of tracking plus a last 7 + 3 day payout round
+  boxCreditsPerClip: 34,   // 10 minutes awake at 200 credits an hour
+  macFreeGb: 10,
+  prepMin: 10,             // Claude starts this early, uploads as private, then makes it public on time
+  lateMin: 60,             // a post this late is held, so it never goes out while you're asleep
+};
+
+// ---------- Clips ----------
+
+export const MOVES: Record<ClipStatus, ClipStatus[]> = {
+  idea: ['editing', 'rejected'],
+  editing: ['rendering', 'rejected'],
+  rendering: ['review', 'editing'],
+  review: ['approved', 'editing', 'rejected'],
+  approved: [],
+  rejected: [],
+};
+export const canMove = (from: ClipStatus, to: ClipStatus) => MOVES[from].includes(to);
+
+/** Reasons a clip can't be approved yet. Empty means you can approve it. */
+export function approvalBlockers(clip: Clip, campaign: Campaign): string[] {
+  const out: string[] = [];
+  if (clip.status !== 'review') out.push('The clip is not ready for review.');
+  if (campaign.status !== 'active') out.push('The campaign is not active.');
+  if (campaign.rules.some(r => !r.confirmed)) out.push('Confirm the campaign rules first.');
+  if (!clip.caption.trim()) out.push('Add a post caption.');
+  for (const r of campaign.rules) {
+    const c = clip.checks[r.id];
+    if (c === 'fail') out.push(`Breaks a rule: ${r.text}`);
+    else if (c !== 'pass') out.push(`Needs your eye: ${r.text}`);
+  }
+  return out;
+}
+
+/** Rules the app can check alone: 'caption:#DEMO' and 'seconds:20-60'. null means someone has to look. */
+export function autoCheck(auto: string | null | undefined, clip: { caption: string; seconds?: number | null }): Check | null {
+  const [kind, arg = ''] = (auto ?? '').split(/:(.*)/s);
+  if (kind === 'caption') return clip.caption.toLowerCase().split(/\s+/).some(w => w.replace(/[.,!?]+$/, '') === arg.toLowerCase()) ? 'pass' : 'fail';
+  const m = kind === 'seconds' && arg.match(/^(\d+)-(\d+)$/);
+  if (!m) return null;
+  return clip.seconds == null ? 'unsure' : clip.seconds >= +m[1] && clip.seconds <= +m[2] ? 'pass' : 'fail';
+}
+
+// ---------- What's already on the channels ----------
+
+/** The clip's copies on one channel, matched by the original file name. */
+export const copiesOn = (clip: Clip, accountId: number, w: World) =>
+  clip.file ? (w.videos ?? []).filter(v => v.accountId === accountId && v.file?.toLowerCase() === clip.file!.toLowerCase()) : [];
+/** A copy people can already see, or will.  Posting there again would be a duplicate. */
+export const liveCopy = (clip: Clip, accountId: number, w: World) => copiesOn(clip, accountId, w).find(v => v.privacy !== 'private') ?? null;
+/** A hidden copy. Make this one public instead of uploading the file again. */
+export const hiddenCopy = (clip: Clip, accountId: number, w: World) => copiesOn(clip, accountId, w).find(v => v.privacy === 'private') ?? null;
+
+const started = (p: Post) => p.status !== 'queued' && p.status !== 'failed';
+/** Already out on every channel it could go to, and not posted from here. Nothing is left to do with it. */
+export function isDuplicate(clip: Clip, w: World): boolean {
+  if (clip.status === 'rejected' || w.posts.some(p => p.clipId === clip.id && started(p))) return false;
+  const on = w.accounts.filter(a => a.campaignIds.includes(clip.campaignId)), live = on.filter(a => liveCopy(clip, a.id, w));
+  return live.length > 0 && (live.length === on.length || oneChannel(clip, w));
+}
+const oneChannel = (clip: Clip, w: World) => w.campaigns.find(c => c.id === clip.campaignId)?.multiChannel === false;
+
+/** What the video is called on YouTube: its own title, or the clip title without its number. */
+export const postTitle = (clip: Clip) => clip.postTitle || `${clip.title.replace(/^[A-Z]{2,5} \d+ - /, '').slice(0, 90).trim()} #shorts`;
+
+// ---------- The calendar ----------
+
+/** none: no time picked. wait: not yet. due: Claude can take it now. late: its time passed too long ago, so pick a new one. */
+export type Timing = 'none' | 'wait' | 'due' | 'late';
+export function timing(p: Post, now: number): Timing {
+  if (p.dueAt == null) return 'none';
+  return now < p.dueAt - (p.route === 'chrome' ? LIMITS.prepMin * MIN : 0) ? 'wait' : now - p.dueAt > LIMITS.lateMin * MIN ? 'late' : 'due';
+}
+/** The next free posting times, for posts going to these accounts. `times` are 'HH:MM' on this Mac's clock. */
+export function freeSlots(times: string[], w: World, accountIds: number[], now: number, days = 14): number[] {
+  const taken = new Set(w.posts.filter(p => p.dueAt != null && accountIds.includes(p.accountId)).map(p => p.dueAt)), out: number[] = [];
+  for (let d = 0; d < days; d++) for (const t of times) { const at = slotAt(now, d, t); if (at > now && !taken.has(at)) out.push(at); }
+  return out;
+}
+export function slotAt(now: number, daysAhead: number, time: string): number {
+  const d = new Date(now), [h, m] = time.split(':').map(Number); return new Date(d.getFullYear(), d.getMonth(), d.getDate() + daysAhead, h, m).getTime();
+}
+
+// ---------- Posting ----------
+
+export type Route = 'chrome' | 'api' | 'draft' | 'iphone' | 'manual';
+/** who: 'claude' finishes the post, 'you' means you tap or upload it yourself. */
+export interface RouteOption { route: Route; who: 'claude' | 'you'; ready: boolean }
+export function routeOptions(a: Account, devices: Device[] = []): RouteOption[] {
+  const iphone: RouteOption = { route: 'iphone', who: 'claude', ready: devices.some(d => d.kind === 'iphone' && d.ready) };
+  const api: RouteOption = { route: 'api', who: 'claude', ready: a.connected };
+  const manual: RouteOption = { route: 'manual', who: 'you', ready: true };
+  const chrome: RouteOption = { route: 'chrome', who: 'claude', ready: !!a.chromeProfile };
+  // An outside connection is only offered on an account that has one.
+  if (a.platform === 'youtube') return [chrome, ...(a.connected ? [api] : []), manual];
+  if (a.platform === 'instagram') return [...(a.connected ? [api] : []), iphone, manual];
+  return [...(a.connected ? [{ route: 'draft', who: 'you', ready: true } as RouteOption] : []), iphone, manual];
+}
+/** Your choice if it's ready. Otherwise the first ready route, but never the iPhone unless you chose it. */
+export function routeFor(a: Account, devices: Device[] = []): Route {
+  const ready = routeOptions(a, devices).filter(o => o.ready);
+  return (ready.find(o => o.route === a.route) ?? ready.find(o => o.route !== 'iphone'))!.route;
+}
+
+/** Why this account can't take another post right now, or null. */
+export function postBlocker(a: Account, w: World, now: number): string | null {
+  const recent = (t: number | null) => t !== null && now - t < DAY;
+  const platformOf = (p: Post) => w.accounts.find(x => x.id === p.accountId)?.platform;
+  const route = routeFor(a, w.devices);
+  if (route === 'api' && a.platform === 'youtube' &&
+      w.posts.filter(p => platformOf(p) === 'youtube' && recent(p.postedAt)).length >= LIMITS.youtubePerDay)
+    return 'YouTube upload limit reached for today.';
+  if (route === 'api' && a.platform === 'instagram' &&
+      w.posts.filter(p => p.accountId === a.id && recent(p.postedAt)).length >= LIMITS.instagramPerDay)
+    return 'Instagram limit reached for today.';
+  if (route === 'draft' &&
+      w.posts.filter(p => p.accountId === a.id && p.status === 'draft_sent' && recent(p.draftSentAt)).length >= LIMITS.tiktokOpenDrafts)
+    return 'Finish a TikTok draft first. Five are already waiting.';
+  return null;
+}
+
+/** Accounts a clip can still go to: its campaign's accounts that don't have it yet. */
+export function targetsFor(clip: Clip, w: World): Account[] {
+  if (oneChannel(clip, w) && (w.posts.some(p => p.clipId === clip.id) || w.accounts.some(a => liveCopy(clip, a.id, w)))) return [];
+  return w.accounts.filter(a => a.campaignIds.includes(clip.campaignId) &&
+    !w.posts.some(p => p.clipId === clip.id && p.accountId === a.id) && !liveCopy(clip, a.id, w));
+}
+
+/** Splits the channels you picked into ones that can go now and ones that can't, with the reason. */
+export function planPosts(clip: Clip, w: World, picked: number[], now: number) {
+  const go: { account: Account; route: Route }[] = [], skip: { account: Account; why: string }[] = [];
+  for (const account of targetsFor(clip, w).filter(a => picked.includes(a.id))) {
+    const why = go.length && oneChannel(clip, w) ? 'This campaign allows one channel per clip.' : postBlocker(account, w, now);
+    if (why) skip.push({ account, why }); else go.push({ account, route: routeFor(account, w.devices) });
+  }
+  return { go, skip };
+}
+
+/**
+ * The next thing Claude does for one clip, worked out from saved posts so a stopped run can carry on.
+ * A live link is submitted before anything else is posted, because its clock is running.
+ * A post with a time is held until then. `timed` is for a run no one asked for: it also skips posts without a time.
+ */
+export function nextRunStep(w: World, clipId: number, now: number, timed = false): { do: 'submit' | 'check' | 'hand_over' | 'post'; post: Post } | null {
+  const clip = w.clips.find(x => x.id === clipId)!, camp = w.campaigns.find(c => c.id === clip.campaignId)!;
+  const posts = w.posts.filter(p => p.clipId === clipId);
+  const live = posts.map(post => ({ post, win: submitWindow(post, camp, now) }))
+    .filter(x => x.post.url && x.win && x.win.tone !== 'missed').sort((a, b) => a.win!.deadline - b.win!.deadline)[0];
+  if (live) return { do: 'submit', post: live.post };
+  // Started but never confirmed: look at the channel before doing anything, or it could go out twice.
+  const half = posts.find(p => p.status === 'posting');
+  if (half) return { do: 'check', post: half };
+  const ready: Timing[] = timed ? ['due'] : ['due', 'none'];
+  const queued = posts.filter(p => p.status === 'queued' && p.route !== 'manual' && ready.includes(timing(p, now)) && !liveCopy(clip, p.accountId, w));
+  const hand = queued.find(p => p.route === 'draft');
+  if (hand) return { do: 'hand_over', post: hand };
+  return queued[0] ? { do: 'post', post: queued[0] } : null;
+}
+
+// ---------- The submission window ----------
+
+export type WindowTone = 'calm' | 'soon' | 'urgent' | 'missed';
+export interface SubmitWindow { deadline: number; minutesLeft: number; tone: WindowTone }
+export function submitWindow(p: Post, c: Campaign, now: number): SubmitWindow | null {
+  if (p.status !== 'posted' || p.postedAt === null || p.submittedAt !== null) return null;
+  const deadline = p.postedAt + c.submitWithinMin * MIN;
+  const left = (deadline - now) / MIN;
+  const tone: WindowTone = left <= 0 ? 'missed' : left <= 5 ? 'urgent' : left <= 15 ? 'soon' : 'calm';
+  return { deadline, minutesLeft: Math.max(0, Math.ceil(left)), tone };
+}
+
+// ---------- Money ----------
+
+/** Expected pay after the fee. null when the model can't be worked out per post. */
+export function expectedNet(p: Post, c: Campaign): number | null {
+  if (p.review === 'rejected') return 0;
+  if (c.payModel !== 'cpm' && c.payModel !== 'per_post') return null;
+  const views = p.crViews ?? p.platformViews ?? 0;     // their count decides the pay
+  if (views < c.minViews) return 0;
+  const gross = c.payModel === 'per_post' ? c.rateUsd
+    : Math.min((views / 1000) * c.rateUsd, c.maxPayUsd ?? Infinity);
+  return Math.round(gross * (1 - c.feePct / 100) * 100) / 100;
+}
+
+export type MoneyStage = 'not_submitted' | 'in_review' | 'below_minimum' | 'owed' | 'paid' | 'lost';
+export function moneyStage(p: Post, c: Campaign, now: number): MoneyStage {
+  if (p.review === 'rejected' || submitWindow(p, c, now)?.tone === 'missed') return 'lost';
+  if (p.submittedAt === null) return 'not_submitted';
+  if (p.review !== 'approved') return 'in_review';
+  const due = expectedNet(p, c);
+  if (due === 0) return 'below_minimum';
+  return due !== null && p.paidUsd >= due - 0.01 ? 'paid' : 'owed';
+}
+
+/** 'check' when the platform shows clearly more views than Content Rewards counts. */
+export function viewGap(p: Post): { gap: number; pct: number; state: 'ok' | 'check' } | null {
+  if (p.platformViews === null || p.crViews === null || p.platformViews === 0) return null;
+  const gap = p.platformViews - p.crViews;
+  const pct = Math.round((gap / p.platformViews) * 100);
+  return { gap, pct, state: pct > LIMITS.viewGapPct ? 'check' : 'ok' };
+}
+
+// ---------- Board ----------
+
+export type Column = 'making' | 'review' | 'posting' | 'posted' | 'submitted' | 'printing' | 'closed' | 'duplicate';
+/** The campaign's minimum views are reached. Their count decides once there is one. */
+export const reachedMinimum = (p: Post, c: Campaign) => p.submittedAt !== null && p.review !== 'rejected' && (p.crViews ?? p.platformViews ?? 0) >= Math.max(1, c.minViews);
+export function boardColumn(clip: Clip, w: World, now: number): Column {
+  if (clip.status === 'rejected') return 'closed';
+  if (isDuplicate(clip, w)) return 'duplicate';
+  if (clip.status === 'review') return 'review';
+  if (clip.status !== 'approved') return 'making';
+  const c = w.campaigns.find(x => x.id === clip.campaignId)!;
+  const posts = w.posts.filter(p => p.clipId === clip.id);
+  const lost = (p: Post) => moneyStage(p, c, now) === 'lost';
+  if (!posts.length || posts.some(p => p.status !== 'posted')) return 'posting';
+  if (posts.some(p => p.submittedAt === null && !lost(p))) return 'posted';
+  const over = (p: Post) => lost(p) || now - p.submittedAt! > LIMITS.earningDays * DAY;
+  return posts.every(over) ? 'closed' : posts.some(p => reachedMinimum(p, c)) ? 'printing' : 'submitted';
+}
+
+// ---------- What to do next ----------
+
+export interface Action {
+  kind: 'submit' | 'finish_tiktok' | 'post_yourself' | 'pick_time' | 'retry' | 'reconnect' | 'review' | 'confirm_rules' | 'check_views';
+  rank: number; postId?: number; clipId?: number; accountId?: number; campaignId?: number; minutesLeft?: number;
+}
+/** Most urgent first. A missed window is not here: nothing can be done about it. */
+export function nextActions(w: World, now: number): Action[] {
+  const out: Action[] = [];
+  for (const p of w.posts) {
+    const clip = w.clips.find(c => c.id === p.clipId)!;
+    const camp = w.campaigns.find(c => c.id === clip.campaignId)!;
+    const win = submitWindow(p, camp, now);
+    const ids = { postId: p.id, clipId: clip.id, accountId: p.accountId }, when = timing(p, now);
+    if (!started(p) && liveCopy(clip, p.accountId, w)) continue;   // already on that channel
+    if (win && win.tone !== 'missed') out.push({ kind: 'submit', rank: 100 + win.minutesLeft, minutesLeft: win.minutesLeft, ...ids });
+    if (p.status === 'failed') out.push({ kind: 'retry', rank: 1000, ...ids });
+    if (p.status === 'queued' && p.route === 'manual' && when !== 'wait') out.push({ kind: 'post_yourself', rank: 2500, ...ids });
+    if (p.status === 'queued' && p.route !== 'manual' && (when === 'late' || when === 'none')) out.push({ kind: 'pick_time', rank: when === 'late' ? 1500 : 3500, ...ids });
+    if (p.status === 'draft_sent') out.push({ kind: 'finish_tiktok', rank: 2000, ...ids });
+    if (p.review === 'approved' && viewGap(p)?.state === 'check') out.push({ kind: 'check_views', rank: 6000, ...ids });
+  }
+  for (const a of w.accounts)
+    if (!a.connected && (a.route === 'api' || a.route === 'draft') &&
+        w.campaigns.some(c => c.status === 'active' && a.campaignIds.includes(c.id)))
+      out.push({ kind: 'reconnect', rank: 3000, accountId: a.id });
+  for (const c of w.clips) if (c.status === 'review' && !isDuplicate(c, w)) out.push({ kind: 'review', rank: 4000, clipId: c.id });
+  for (const c of w.campaigns)
+    if (c.status !== 'ended' && c.rules.some(r => !r.confirmed)) out.push({ kind: 'confirm_rules', rank: 5000, campaignId: c.id });
+  return out.sort((a, b) => a.rank - b.rank);
+}
+
+// ---------- Rendering ----------
+
+export interface Machines { box: { up: boolean; credits: number }; mac: { onBattery: boolean; freeGb: number; rendering: boolean } }
+export function pickRenderer(m: Machines): { where: 'box' | 'mac' | 'wait'; why: string } {
+  if (m.box.up && m.box.credits >= LIMITS.boxCreditsPerClip) return { where: 'box', why: 'box is up and has credits.' };
+  const boxWhy = m.box.up ? 'box is out of credits' : 'box is down';
+  if (m.mac.rendering) return { where: 'wait', why: `${boxWhy} and the Mac is already rendering one clip.` };
+  if (m.mac.onBattery) return { where: 'wait', why: `${boxWhy} and the Mac is on battery.` };
+  if (m.mac.freeGb < LIMITS.macFreeGb) return { where: 'wait', why: `${boxWhy} and the Mac has under ${LIMITS.macFreeGb} GB free.` };
+  return { where: 'mac', why: `${boxWhy}, so the Mac takes one clip at low priority.` };
+}
+
+// ---------- Views over time ----------
+
+export interface Snapshot { postId: number; views: number; at: number }
+/** Views gained per day and platform, from the running totals. `days` are the start times of each day, oldest first. */
+export function dailyGains(snaps: Snapshot[], w: World, days: number[]): Record<Platform, number[]> {
+  const out: Record<Platform, number[]> = { youtube: days.map(() => 0), tiktok: days.map(() => 0), instagram: days.map(() => 0) };
+  for (const p of w.posts) {
+    const mine = snaps.filter(s => s.postId === p.id).sort((a, b) => a.at - b.at);
+    const platform = w.accounts.find(a => a.id === p.accountId)?.platform;
+    if (!platform) continue;
+    const totalBefore = (t: number) => mine.filter(s => s.at < t).at(-1)?.views ?? 0;
+    days.forEach((d, i) => { out[platform][i] += Math.max(0, totalBefore(days[i + 1] ?? Infinity) - totalBefore(d)); });
+  }
+  return out;
+}

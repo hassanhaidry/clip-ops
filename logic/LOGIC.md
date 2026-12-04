@@ -29,6 +29,8 @@ Approving doesn't post anything by itself. A clip needs a time, or you tell Clau
 
 **Back in red.** A failed upload, a missed time (over an hour), or a post Claude started and never confirmed. If it needs another title or caption, you can change it there as long as no channel has the clip. Picking a new time sends it on again. A clip that only needs a time or a channel comes back too, but not in red. If a public clip's link can't be submitted, it stays in Posted and turns red. Each problem also sends one notification on the Mac.
 
+**Not submitted yet.** A clip isn't done until its link is in. After 8 minutes, or as soon as the run that posted it gets stuck, another Claude chat can take over the submit. After 12 minutes the Mac calls you, with a notification and out loud, and again every 4 minutes until it's submitted or the window closes. If only you can submit it, the calls start at once. The Mac stays awake until then.
+
 **You can approve only when all of these are true**
 - The campaign is active and you've confirmed its rules.
 - Every rule passes. A broken rule means send it back. An "unsure" rule needs you to watch and tap "Looks fine".

@@ -23,6 +23,7 @@ Give it a time on the Calendar and Claude posts it in your Chrome at that time. 
 - Pick a time when you approve, or place the clip on the Calendar afterwards. Use one of your posting times or any time of your own, on your Mac's clock.
 - A Claude run starts every 2 hours and keeps watch until the next one. About 10 minutes before a clip's time it uploads the video as private, then makes it public on time.
 - The app keeps the Mac from falling asleep while posts are due in the next 24 hours. The screen can be off, but the lid has to stay open and it should be plugged in.
+- If a public clip still isn't submitted after 12 minutes, the Mac says so out loud every 4 minutes. Keep its volume up.
 - The Mac must be awake at that time, with Claude open and the channel's Chrome window connected to the Claude extension.
 - If a clip is more than an hour late, it's held and you pick a new time.
 - The 30 minutes to submit start when the video goes public, so pick times when you're around.

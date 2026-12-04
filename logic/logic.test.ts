@@ -24,6 +24,20 @@ test('submission window changes tone and closes at exactly 30 minutes', () => {
   assert.equal(at(29.9)!.minutesLeft, 1);
   assert.equal(L.submitWindow(post({ submittedAt: now }), camp(), now), null);
 });
+test('a live link that is not submitted is taken over, then you are called until it is', () => {
+  const whop = { auto: true, linked: [], seenAt: null, user: 'u', chromeName: 'c', chromeProfile: 'p' };
+  const w = (o = {}, x = {}) => ({ campaigns: [camp({ sourceUrl: 'https://contentrewards.com/c/campaigns/1' })], accounts: [acc(1, 'youtube')], clips: [clip({ status: 'approved' })], posts: [post(o)], whop, ...x }) as L.World;
+  const left = (m: number, o = {}) => L.leftToSubmit(w({ postedAt: now - m * L.MIN, ...o }), now).length;
+  assert.deepEqual([1, 7.9, 8, 29, 30].map(m => left(m)), [0, 0, 1, 1, 0]);
+  assert.equal(left(1, { failNote: 'blocked' }), 1, 'straight away when the run got stuck');
+  assert.equal(left(10, { submittedAt: now }), 0);
+  const call = (m: number, o = {}, x = {}) => { const q = w({ postedAt: now - m * L.MIN, ...o }, x); return L.submitAlarm(q.posts[0], q, now)?.call ?? null; };
+  assert.deepEqual([11, 12, 15, 16, 28, 30].map(m => call(m)), [null, 0, 0, 1, 4, null]);
+  assert.equal(call(0, {}, { whop: { ...whop, auto: false } }), 0, 'at once when only you can submit it');
+  assert.equal(call(20, { submittedAt: now }), null);
+  assert.equal(L.awakeUntil(w({ postedAt: now - 5 * L.MIN, dueAt: now - 5 * L.MIN }), now), now + 25 * L.MIN, 'the Mac stays awake until it is submitted');
+  assert.equal(L.awakeUntil(w({ postedAt: now - 5 * L.MIN, submittedAt: now }), now), null);
+});
 test('posting limits', () => {
   const tt = acc(1, 'tiktok');
   const drafts = (n: number, age = 0) => Array.from({ length: n }, (_, i) => post({ id: i, status: 'draft_sent', draftSentAt: now - age }));

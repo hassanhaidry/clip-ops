@@ -10,12 +10,16 @@ import * as L from '../logic/logic.ts';
 const ROOT = resolve(import.meta.dirname, '..'), DATA = resolve(ROOT, process.env.CLIPOPS_DATA ?? 'data'), PORT = Number(process.env.CLIPOPS_PORT ?? 4180);
 const run = promisify(execFile), running = (n: string) => run('pgrep', ['-x', n]).then(() => true, () => false);
 const store = new Store(DATA, file => { try { const s = Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], { encoding: 'utf8', timeout: 15000 })); return { seconds: s > 0 ? Math.round(s * 10) / 10 : null }; } catch { return { seconds: null }; } });
-/** Tells you on this Mac, once, when Claude can't go on without you. */
+/** Tells you on this Mac when Claude can't go on without you. */
 function ping() {
   const w = store.world(), now = Date.now(), old: string[] = store.setting('pinged') ?? [], keys: string[] = [];
   const tell = (key: string, title: string, text: string) => { keys.push(key); if (!old.includes(key)) run('osascript', ['-e', 'on run a', '-e', 'display notification (item 2 of a) with title (item 1 of a) sound name "Glass"', '-e', 'end run', title, text]).catch(() => {}); };
   for (const c of w.clips) for (const n of L.needsYou(c, w, now)) if (n.tone === 'urgent') tell(`${n.post!.id}:${n.post!.dueAt}:${n.note}`, `Back in your review: ${c.title}`, n.note);
-  for (const p of w.posts) if (p.status === 'posted' && !p.submittedAt && p.failNote) tell(`${p.id}:submit:${p.failNote}`, `Not submitted yet: ${w.clips.find(c => c.id === p.clipId)!.title}`, p.failNote);
+  for (const p of w.posts) { // a live link on the clock: shown and said out loud, again and again until it's submitted
+    const a = L.submitAlarm(p, w, now); if (!a) continue; const title = w.clips.find(c => c.id === p.clipId)!.title, key = `${p.id}:submit:${a.call}`, left = `${a.minutesLeft} ${a.minutesLeft === 1 ? 'minute' : 'minutes'} left`;
+    if (!old.includes(key)) run('say', [`Clip Ops. ${title.split(' - ')[0]} is not submitted. ${left}.`]).catch(() => {});
+    tell(key, `Submit this now: ${title}`, `${left}. Open Clip Ops for the link.`);
+  }
   if (keys.join() !== old.join()) store.remember('pinged', keys);
 }
 /** Stops the Mac from falling asleep by itself while posts are coming. The screen can be off and locked. A closed lid still sleeps.

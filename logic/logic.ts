@@ -60,6 +60,9 @@ export const LIMITS = {
   instagramPerDay: 50,     // Meta's page says 50 and 100; the lower one is safe
   tiktokOpenDrafts: 5,     // unfinished drafts in any 24 hours
   viewGapPct: 10,          // ask for a look when the two view counts differ by more
+  takeOverMin: 8,          // a live link the posting run hasn't submitted goes to another Claude chat
+  alarmMin: 12,            // then you are called
+  alarmEveryMin: 4,
   earningDays: 40,         // 30 days of tracking plus a last 7 + 3 day payout round
   boxCreditsPerClip: 34,   // 10 minutes awake at 200 credits an hour
   macFreeGb: 10,
@@ -146,10 +149,11 @@ export function slotAt(now: number, daysAhead: number, time: string): number {
   const d = new Date(now), [h, m] = time.split(':').map(Number); return new Date(d.getFullYear(), d.getMonth(), d.getDate() + daysAhead, h, m).getTime();
 }
 
-/** How long the Mac has to stay awake: until Claude's last post in the next 24 hours, plus time to be late and to submit. null = nothing to wait for. */
+/** How long the Mac has to stay awake: until Claude's last post in the next 24 hours, plus time to be late and to submit, and until every live link is submitted or too late. null = nothing to wait for. */
 export function awakeUntil(w: World, now: number): number | null {
   const at = w.posts.filter(p => (p.status === 'queued' || p.status === 'posting') && p.route !== 'manual' && p.dueAt != null && p.dueAt < now + DAY && now < p.dueAt + (LIMITS.lateMin + 30) * MIN && !(p.status === 'queued' && liveCopy(w.clips.find(c => c.id === p.clipId)!, p.accountId, w))).map(p => p.dueAt!);
-  return at.length ? Math.max(...at) + (LIMITS.lateMin + 30) * MIN : null;
+  const ends = [...at.map(t => t + (LIMITS.lateMin + 30) * MIN), ...w.posts.map(p => openWindow(p, w, now)?.deadline ?? 0)], end = Math.max(0, ...ends);
+  return end || null;
 }
 
 // ---------- Posting ----------
@@ -238,6 +242,19 @@ export function submitWindow(p: Post, c: Campaign, now: number): SubmitWindow | 
   const left = (deadline - now) / MIN;
   const tone: WindowTone = left <= 0 ? 'missed' : left <= 5 ? 'urgent' : left <= 15 ? 'soon' : 'calm';
   return { deadline, minutesLeft: Math.max(0, Math.ceil(left)), tone };
+}
+
+/** The submission window of a live link, while it can still be submitted. */
+function openWindow(p: Post, w: World, now: number): SubmitWindow | null {
+  const camp = w.campaigns.find(c => c.id === w.clips.find(x => x.id === p.clipId)?.campaignId), win = camp ? submitWindow(p, camp, now) : null; return win && win.tone !== 'missed' ? win : null;
+}
+/** Live links the run that posted them didn't submit: it got stuck, or it has had long enough. Another Claude chat takes them over. */
+export const leftToSubmit = (w: World, now: number): Post[] => w.posts.filter(p => openWindow(p, w, now) && (!!p.failNote || now - p.postedAt! >= LIMITS.takeOverMin * MIN)).sort((a, b) => a.postedAt! - b.postedAt!);
+/** Calls you when a link still isn't submitted: straight away if only you can do it, else once Claude has had its turn. The number goes up each time you should be called again. */
+export function submitAlarm(p: Post, w: World, now: number): { call: number; minutesLeft: number } | null {
+  const win = openWindow(p, w, now); if (!win) return null;
+  const camp = w.campaigns.find(c => c.id === w.clips.find(x => x.id === p.clipId)!.campaignId)!, late = now - p.postedAt! - (submitBlocker(w.accounts.find(a => a.id === p.accountId)!, camp, w) ? 0 : LIMITS.alarmMin * MIN);
+  return late < 0 ? null : { call: Math.floor(late / (LIMITS.alarmEveryMin * MIN)), minutesLeft: win.minutesLeft };
 }
 
 // ---------- Money ----------

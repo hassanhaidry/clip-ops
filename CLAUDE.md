@@ -12,6 +12,7 @@ npm run -s cli -- files <campaignId>          finished videos not added yet
 npm run -s cli -- next <clipId>               the one thing to do next for an approved clip
 npm run -s cli -- due                         clips whose time has come, for a scheduled run
 npm run -s cli -- wait <minutes>              the same, but waits until one is due
+npm run -s cli -- unsubmitted <minutes>       waits until a live link still has to be submitted
 npm run -s cli -- upload <clipId>             a copy under 10 MB for Chrome
 npm run -s cli -- do <action> '<json>'        every action is listed in server/store.ts
 ```
@@ -59,6 +60,12 @@ Never connect or remove a channel in their settings: the user does that.
 **"Set up my Clip Ops runs"**: one scheduled task in the Claude desktop app named `clip-ops-posting`, every 2 hours (`0 */2 * * *`). Its prompt gives this folder's full path and says to start the app if it isn't running and follow "A scheduled run" below. Ask before creating it. After changing its hours, save them with `runs.set {times: ["10:00", ...]}` so the Calendar shows the truth.
 
 **A scheduled run** starts every 2 hours and keeps watch until the next one. Run `npm run -s cli -- wait 110` in the background: it ends when a clip is 10 minutes from its time, or after 110 minutes. For each clip in `clips`, loop on `next <clipId> timed`, which only returns posts the user approved and gave a time. Never approve, pick a time, add a channel, or take a post listed under `late`. If no Chrome window is connected, stop and say so. Submit each link right after its clip goes public. If `whop.blocker` isn't null, give the user the link and move on to the next clip. Then wait again for what is left of the 110 minutes.
+
+**A clip isn't done until it's submitted.** If a run can't submit, it records `post.submit_failed` at once and doesn't try another way. Then the submit watch takes over.
+
+**"Watch the submits"**: in the chat where the user said you may submit every clip they approve, run `npm run -s cli -- unsubmitted 1440` in the background. It ends when a link is public and its run got stuck or took over 8 minutes. Submit those links ("Submitting on Content Rewards" above, the submissions page first), then start it again. If you're stopped too, tell the user at once with the link and the minutes left, on their phone if you can, and start it again without that post: `unsubmitted 1440 <postId>`. Only a block that this chat meets itself counts: never change settings or permissions to get past one.
+
+The app also calls the user by itself: 12 minutes after a clip goes public without being submitted, and every 4 minutes until it is, it shows a notification and says it out loud. If only the user can submit it, that starts straight away.
 
 **"Here are my numbers"**: `post.views {id, source: 'platform'|'content_rewards', views}`, `post.review`, `post.payout {id, netUsd}`. Skip any row you can't match to a post and say so.
 

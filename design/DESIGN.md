@@ -23,6 +23,7 @@ The values are in [tokens.css](tokens.css).
 | Today | What do I do now? | Stat strip, timeline, Do next list, money, rendering |
 | Clips | Where is everything? | Six columns: Making, Your review, Uploading, Posted, Submitted, Printing. Duplicates and Closed below |
 | Clip (opens over any screen) | Is it good to go? | Preview, rule checks, caption, channel picker, approve or send back |
+| Night | Is tonight's grid full? | Stat strip, tonight's slots in time order, the next 7 nights, by channel, clips waiting for a slot, the slot settings |
 | Campaigns | What are the rules and the pay? | Paste a brief, pay terms, must and must-not lists |
 | Channels | How are my channels doing? | Totals, a card per channel that filters the list, the latest videos with views and likes |
 | Numbers | What did it earn, and does it match? | Stat strip of money by stage; a views chart like Content Rewards' own (one big total, Cumulative or Daily, platform and range pickers, a smooth glowing curve, Views by platform bars); every post as a grid of video cards like Content Rewards' submissions (tabs by review, sort, play the video, open it on YouTube), or as a table |

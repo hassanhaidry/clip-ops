@@ -459,3 +459,46 @@ main > :nth-child(2) { animation-delay: .04s; } main > :nth-child(3) { animation
 .cgo { margin-top: auto; justify-content: center; }
 @media (max-width: 1100px) { .flowbar { grid-template-columns: repeat(3, minmax(0, 1fr)); } .stile::after { display: none; } }
 .chip[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-bg); }
+
+/* ---------- Night: the fixed posting grid, like a night shift board ---------- */
+.ntop { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(250px, 1fr); gap: var(--s4); align-items: stretch; }
+.nhero { display: flex; flex-direction: column; gap: var(--s3); }
+.nphase { display: inline-flex; align-items: center; gap: 8px; font-size: var(--t-small); font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-2); } .nphase i { width: 8px; height: 8px; border-radius: 50%; background: var(--ink-2); }
+.nphase.running i { background: var(--good); box-shadow: 0 0 10px var(--good); animation: npulse 1.6s ease-in-out infinite; } .nphase.before i { background: var(--accent); }
+@keyframes npulse { 50% { opacity: .35; } } @media (prefers-reduced-motion: reduce) { .nphase.running i { animation: none; } }
+.nbig { display: flex; align-items: baseline; gap: 2px; } .nbig b { font-size: 4rem; font-weight: 800; letter-spacing: -.04em; line-height: 1; } .nbig > .num.quiet { font-size: 1.9rem; font-weight: 700; } .nbig-say { margin-left: var(--s3); font-size: var(--t-small); line-height: 1.35; align-self: center; }
+.nbars { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 4px; height: 30px; } .nbars i { border-radius: 4px; background: var(--track); transition: background .3s; }
+.nbars i.k-out { background: var(--good); } .nbars i.k-live { background: color-mix(in srgb, var(--good) 55%, var(--soon)); } .nbars i.k-wait { background: var(--accent); } .nbars i.k-fail { background: var(--urgent); } .nbars i.k-missed { background: transparent; box-shadow: inset 0 0 0 1px var(--line); }
+.nlegend { display: flex; flex-wrap: wrap; gap: 4px var(--s4); margin: 0; } .nlegend span { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; } .nlegend i { width: 8px; height: 8px; border-radius: 50%; background: var(--track); }
+.nlegend .k-out i { background: var(--good); } .nlegend .k-wait i { background: var(--accent); } .nlegend .k-fail i { background: var(--urgent); } .nlegend .k-free i { background: var(--ink-2); } .nlegend .k-missed i { box-shadow: inset 0 0 0 1px var(--ink-2); background: none; }
+.nmain { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: var(--s4); margin-top: var(--s5); align-items: start; }
+.ncap { font-size: var(--t-head); margin: 0 0 var(--s2) 2px; display: flex; align-items: baseline; gap: 8px; } .ncap .small { font-weight: 500; }
+.ntl { padding: var(--s3) var(--s4); } .ngroup { font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-2); margin: var(--s2) 0 var(--s1); }
+.nt { list-style: none; margin: 0; padding: 0; position: relative; } .nt::before { content: ""; position: absolute; left: 61px; top: 10px; bottom: 10px; width: 1px; background: var(--line); }
+.nt-row { display: grid; grid-template-columns: 50px 22px minmax(0, 1fr) auto; align-items: center; gap: 0 var(--s2); padding: 5px 0; }
+.nt-time { font-weight: 700; } .nt-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-2); justify-self: center; position: relative; z-index: 1; box-shadow: 0 0 0 3px var(--sheet); }
+.nt-row.k-out .nt-dot { background: var(--good); } .nt-row.k-live .nt-dot { background: var(--soon); } .nt-row.k-wait .nt-dot { background: var(--accent); } .nt-row.k-fail .nt-dot { background: var(--urgent); } .nt-row.k-missed .nt-dot { background: none; box-shadow: 0 0 0 3px var(--sheet), inset 0 0 0 1px var(--ink-2); }
+.nt-clip { display: flex; gap: var(--s3); align-items: center; border: 0; background: none; padding: 4px; margin: -4px; border-radius: 8px; text-align: left; color: inherit; min-width: 0; } button.nt-clip:hover { background: var(--desk); }
+.nt-clip .frame { width: 34px; font-size: 5px; padding: 1px; } .nt-ghost { width: 34px; aspect-ratio: 9/16; border-radius: var(--r-frame); border: 1px dashed var(--line); flex: none; }
+.nt-txt { display: grid; gap: 1px; min-width: 0; } .nt-txt > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .nt-txt b { font-weight: 750; }
+.nt-say { font-weight: 600; } .nt-say.k-out { color: var(--good); } .nt-say.k-live { color: var(--soon); } .nt-say.k-wait { color: var(--accent-2); } .nt-say.k-fail { color: var(--urgent); } .nt-say.k-free, .nt-say.k-missed { color: var(--ink-2); font-weight: 500; }
+.nt-row.k-missed, .nt-row.k-free { opacity: .75; } .nt-go { padding: 4px 9px; min-height: 0; font-size: var(--t-small); font-weight: 700; gap: 3px; } .nt-go .i { width: 13px; height: 13px; }
+.nbych { padding: var(--s2) var(--s4) var(--s3); } .nbych table { width: 100%; border-collapse: collapse; } .nbych th, .nbych td { padding: 7px 4px; border-bottom: 1px solid var(--line); text-align: left; }
+.nbych thead th { font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-2); font-weight: 650; } .nbych tbody th { font-weight: 650; overflow-wrap: anywhere; } .nbych .c { text-align: center; } .nbych tr:last-child > * { border-bottom: 0; } .nbych .nlegend { margin-top: var(--s2); }
+.npill { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border-radius: 8px; border: 0; font: inherit; font-size: var(--t-small); font-weight: 700; font-variant-numeric: tabular-nums; background: var(--track); color: var(--ink-2); }
+.npill i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; } button.npill:hover { box-shadow: inset 0 0 0 1px currentColor; }
+.npill.k-out, .npill.k-live { background: var(--good-bg); color: var(--good); } .npill.k-wait { background: var(--accent-bg); color: var(--accent-2); } .npill.k-fail { background: var(--urgent-bg); color: var(--urgent); } .npill.k-missed { background: none; box-shadow: inset 0 0 0 1px var(--line); opacity: .7; } .npill.k-free { background: none; box-shadow: inset 0 0 0 1px dashed var(--ink-2); outline: 1px dashed var(--line); outline-offset: -1px; }
+.nweek { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; } .nweek button { width: 100%; display: grid; grid-template-columns: 90px 1fr 42px; gap: var(--s2); align-items: center; border: 0; background: none; padding: 5px 6px; border-radius: 8px; text-align: left; color: inherit; }
+.nweek button:hover, .nweek button.on { background: var(--desk); } .nweek button.on { box-shadow: inset 0 0 0 1px var(--line); } .nweek i { display: block; height: 8px; border-radius: 99px; background: var(--track); overflow: hidden; } .nweek i i { height: 100%; background: var(--accent); border-radius: 99px; } .nweek .num { text-align: right; }
+.nwait { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: var(--s2); } .nwait .card { margin: 0; background: var(--desk); }
+.nightpick { background: var(--accent-bg); border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); border-radius: var(--r-control); padding: var(--s3) var(--s4); margin-bottom: var(--s3); } .nightpick h2 { gap: 6px; } .nightpick h2 .i { width: 16px; height: 16px; }
+.nplan-on { border-top: 0; grid-template-columns: 22px minmax(0, 1fr); }
+@media (max-width: 980px) { .ntop, .nmain { grid-template-columns: 1fr; } }
+@media (max-width: 760px) { .nbig b { font-size: 3rem; } .nt-row { grid-template-columns: 44px 18px minmax(0, 1fr) auto; } .nt::before { left: 52px; } }
+
+/* Calendar cards: no picture, so the title and its state get the whole width (the user's choice, 2026-12-05). */
+.put { grid-template-columns: minmax(0, 1fr); padding: 6px 8px; } .put b { -webkit-line-clamp: 2; } .put .state { white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+
+/* Settings: Posting runs */
+.runlist { display: grid; } .runlist li { padding: 10px 0; border-top: 1px solid var(--line); gap: 12px; } .runlist li:first-child { border-top: 0; }
+.runlist .stack0 { display: flex; flex-direction: column; gap: 2px; min-width: 0; } .runlist .urgent { color: var(--urgent); }

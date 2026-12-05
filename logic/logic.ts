@@ -12,14 +12,22 @@ export interface Campaign {
   submitWithinMin: number; status: 'draft' | 'active' | 'paused' | 'ended'; rules: Rule[];
   sourceUrl?: string | null; briefText?: string | null; folder?: string | null; captionTemplate?: string | null;
   multiChannel?: boolean;   // false = one clip may go to one channel only
+  budgetUsd?: number | null; budgetUsedUsd?: number | null; budgetAt?: number | null;   // as Content Rewards shows it, read every 2 hours
 }
 export interface Account { id: number; platform: Platform; handle: string; connected: boolean; campaignIds: number[]; route?: Route | null; channelRef?: string | null; chromeName?: string | null; chromeProfile?: string | null }
 /** A video that is really on a channel, as last seen. */
 export interface ChannelVideo { accountId: number; videoId: string; file: string | null; title: string; privacy: 'public' | 'unlisted' | 'scheduled' | 'private'; publishedAt: number | null; views: number | null; seenAt: number }
+/** A video as YouTube's public list of a channel shows it. */
+export interface FeedItem { videoId: string; title: string; short: boolean; publishedAt: number; views: number; likes: number | null }
+/** `gained` = views in the last 24 hours, null until the app has watched it that long. */
+export interface FeedVideo extends FeedItem { ref: string; gained: number | null }
+/** A YouTube channel on the Channels screen. No account = you only watch its numbers. */
+export interface Channel { ref: string; name: string; accountId: number | null; readAt: number | null; error: string | null; videos: FeedVideo[] }
 export interface Device { id: number; kind: 'iphone' | 'ipad' | 'mac_chrome'; name: string; ready: boolean }
 export interface Clip {
   id: number; campaignId: number; title: string; caption: string; postTitle?: string | null;
-  status: ClipStatus; checks: Record<number, Check>; seconds?: number | null; file?: string | null; hasFile?: boolean;
+  paidPartnership?: boolean | null;   // your choice for this clip, null = what the campaign's rules ask for
+  status: ClipStatus; checks: Record<number, Check>; checkedBy?: Record<number, 'system' | 'you' | 'claude'>; checkNotes?: Record<number, string>; seconds?: number | null; file?: string | null; hasFile?: boolean;
   chatId?: string | null; chatTitle?: string | null; doing?: string | null; doingAt?: number | null;   // the Claude chat making it, and its last word
 }
 /** The section of a clip you have to fix. */
@@ -28,8 +36,9 @@ export interface Post {
   id: number; clipId: number; accountId: number;
   status: 'queued' | 'posting' | 'draft_sent' | 'posted' | 'failed';   // posting = started, not confirmed.
   url: string | null; draftSentAt: number | null; postedAt: number | null; submittedAt: number | null;
-  review: 'not_submitted' | 'pending' | 'approved' | 'rejected';
-  platformViews: number | null; crViews: number | null; paidUsd: number; route?: Route | null; failNote?: string | null; reviewNote?: string | null;
+  review: 'not_submitted' | 'pending' | 'approved' | 'rejected' | 'deleted';   // deleted: taken down by the user, usually for low views
+  platformViews: number | null; crViews: number | null; paidUsd: number; platformThen?: number | null;   // the platform's count from when theirs was written down
+  route?: Route | null; failNote?: string | null; reviewNote?: string | null;
   dueAt?: number | null;   // the time you picked
   failPart?: Part | null; chatId?: string | null;
 }
@@ -124,6 +133,10 @@ export function isDuplicate(clip: Clip, w: World): boolean {
   return live.length > 0 && (live.length === on.length || oneChannel(clip, w));
 }
 const oneChannel = (clip: Clip, w: World) => w.campaigns.find(c => c.id === clip.campaignId)?.multiChannel === false;
+
+/** Whether paid partnership gets turned on when the clip is posted: your choice for the clip, or else what the campaign's rules ask for. */
+export const asksPaid = (camp: Campaign) => camp.rules.some(r => r.kind === 'must' && /paid (partnership|promotion)/i.test(r.text));
+export const paidOn = (clip: Clip, camp: Campaign) => clip.paidPartnership ?? asksPaid(camp);
 
 /** What the video is called on YouTube: its own title, or the clip title without its number. */
 export const postTitle = (clip: Clip) => clip.postTitle || `${plainTitle(clip.title).slice(0, 90).trim()} #shorts`;
@@ -261,7 +274,7 @@ export function submitAlarm(p: Post, w: World, now: number): { call: number; min
 
 /** Expected pay after the fee. null when the model can't be worked out per post. */
 export function expectedNet(p: Post, c: Campaign): number | null {
-  if (p.review === 'rejected') return 0;
+  if (p.review === 'rejected' || p.review === 'deleted') return 0;
   if (c.payModel !== 'cpm' && c.payModel !== 'per_post') return null;
   const views = p.crViews ?? p.platformViews ?? 0;     // their count decides the pay
   if (views < c.minViews) return 0;
@@ -270,9 +283,21 @@ export function expectedNet(p: Post, c: Campaign): number | null {
   return Math.round(gross * (1 - c.feePct / 100) * 100) / 100;
 }
 
+/** How much budget a campaign has left, and whether it's worth posting more. null until Claude has read it. */
+export function budgetLeft(c: Campaign, now: number): { used: number; total: number; left: number; pct: number; tone: 'plenty' | 'low' | 'almost' | 'gone'; old: boolean } | null {
+  if (!c.budgetUsd) return null;
+  const used = Math.min(c.budgetUsedUsd ?? 0, c.budgetUsd), left = c.budgetUsd - used, pct = used / c.budgetUsd * 100;
+  return { used, total: c.budgetUsd, left, pct, tone: left <= 0 ? 'gone' : pct >= 90 ? 'almost' : pct >= 70 ? 'low' : 'plenty', old: !c.budgetAt || now - c.budgetAt > 5 * HOUR };
+}
+/** A clip's rules at a glance: who checked them, and what still needs you. */
+export function ruleSummary(clip: Clip, c: Campaign) {
+  const by = (who: string) => c.rules.filter(r => clip.checks[r.id] === 'pass' && (clip.checkedBy?.[r.id] ?? 'you') === who).length;
+  return { all: c.rules.length, app: by('system'), claude: by('claude'), you: by('you'), fail: c.rules.filter(r => clip.checks[r.id] === 'fail'), open: c.rules.filter(r => clip.checks[r.id] !== 'pass' && clip.checks[r.id] !== 'fail') };
+}
+
 export type MoneyStage = 'not_submitted' | 'in_review' | 'below_minimum' | 'owed' | 'paid' | 'lost';
 export function moneyStage(p: Post, c: Campaign, now: number): MoneyStage {
-  if (p.review === 'rejected' || submitWindow(p, c, now)?.tone === 'missed') return 'lost';
+  if (p.review === 'rejected' || p.review === 'deleted' || submitWindow(p, c, now)?.tone === 'missed') return 'lost';
   if (p.submittedAt === null) return 'not_submitted';
   if (p.review !== 'approved') return 'in_review';
   const due = expectedNet(p, c);
@@ -282,9 +307,10 @@ export function moneyStage(p: Post, c: Campaign, now: number): MoneyStage {
 
 /** 'check' when the platform shows clearly more views than Content Rewards counts. */
 export function viewGap(p: Post): { gap: number; pct: number; state: 'ok' | 'check' } | null {
-  if (p.platformViews === null || p.crViews === null || p.platformViews === 0) return null;
-  const gap = p.platformViews - p.crViews;
-  const pct = Math.round((gap / p.platformViews) * 100);
+  const ours = p.platformThen ?? p.platformViews;   // two counts from different days say nothing
+  if (ours === null || p.crViews === null || ours === 0) return null;
+  const gap = ours - p.crViews;
+  const pct = Math.round((gap / ours) * 100);
   return { gap, pct, state: pct > LIMITS.viewGapPct ? 'check' : 'ok' };
 }
 
@@ -320,7 +346,7 @@ export function submitPlace(c: Campaign): string {
 
 export type Column = 'making' | 'review' | 'posting' | 'posted' | 'submitted' | 'printing' | 'closed' | 'duplicate';
 /** The campaign's minimum views are reached. Their count decides once there is one. */
-export const reachedMinimum = (p: Post, c: Campaign) => p.submittedAt !== null && p.review !== 'rejected' && (p.crViews ?? p.platformViews ?? 0) >= Math.max(1, c.minViews);
+export const reachedMinimum = (p: Post, c: Campaign) => p.submittedAt !== null && p.review !== 'rejected' && p.review !== 'deleted' && (p.crViews ?? p.platformViews ?? 0) >= Math.max(1, c.minViews);
 export function boardColumn(clip: Clip, w: World, now: number): Column {
   if (clip.status === 'rejected') return 'closed';
   if (isDuplicate(clip, w)) return 'duplicate';
@@ -393,4 +419,23 @@ export function dailyGains(snaps: Snapshot[], w: World, days: number[]): Record<
     days.forEach((d, i) => { out[platform][i] += Math.max(0, totalBefore(days[i + 1] ?? Infinity) - totalBefore(d)); });
   }
   return out;
+}
+
+/** Total views at the end of each day per platform, from the running totals: what a cumulative chart draws. */
+export function viewTotals(snaps: Snapshot[], w: World, days: number[]): Record<Platform, number[]> {
+  const out: Record<Platform, number[]> = { youtube: days.map(() => 0), tiktok: days.map(() => 0), instagram: days.map(() => 0) };
+  for (const p of w.posts) {
+    const mine = snaps.filter(s => s.postId === p.id).sort((a, b) => a.at - b.at), platform = w.accounts.find(a => a.id === p.accountId)?.platform;
+    if (!platform) continue;
+    days.forEach((d, i) => { out[platform][i] += mine.filter(s => s.at < (days[i + 1] ?? d + DAY)).at(-1)?.views ?? 0; });
+  }
+  return out;
+}
+
+// ---------- Your channels ----------
+
+/** What a set of videos adds up to. `gained` leaves out videos that haven't been watched for a day yet. */
+export function channelSum(videos: FeedVideo[], now: number) {
+  const sum = (f: (v: FeedVideo) => number) => videos.reduce((n, v) => n + f(v), 0), known = videos.filter(v => v.gained !== null);
+  return { views: sum(v => v.views), likes: sum(v => v.likes ?? 0), gained: known.length ? sum(v => v.gained ?? 0) : null, partial: known.length < videos.length, week: videos.filter(v => now - v.publishedAt < 7 * DAY).length, average: videos.length ? Math.round(sum(v => v.views) / videos.length) : null };
 }

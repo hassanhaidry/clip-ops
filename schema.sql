@@ -16,6 +16,9 @@ CREATE TABLE campaigns (
   folder        TEXT,                          -- where finished videos land on this Mac
   caption_template TEXT,                       -- {title} is replaced by the clip title
   multi_channel INTEGER NOT NULL DEFAULT 1 CHECK (multi_channel IN (0,1)),   -- may one clip go to several channels?
+  budget_usd    REAL,                          -- the campaign's whole budget, as its page on Content Rewards shows it
+  budget_used_usd REAL,                        -- how much of it is paid out or taken
+  budget_at     TEXT,                          -- when Claude last read it
   status        TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('draft','active','paused','ended')),
   created_at    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -56,6 +59,7 @@ CREATE TABLE clips (
   title         TEXT NOT NULL,
   post_title    TEXT,                          -- the title on YouTube, NULL = made from the clip title
   caption       TEXT,
+  paid_partnership INTEGER CHECK (paid_partnership IN (0,1)),   -- turn it on when posting? NULL = what the campaign's rules ask for
   source_url    TEXT,
   file_path     TEXT UNIQUE,
   seconds       REAL,
@@ -76,7 +80,7 @@ CREATE TABLE clip_checks (
   clip_id    INTEGER NOT NULL REFERENCES clips(id) ON DELETE CASCADE,
   rule_id    INTEGER NOT NULL REFERENCES rules(id) ON DELETE CASCADE,
   result     TEXT NOT NULL CHECK (result IN ('pass','fail','unsure')),
-  checked_by TEXT NOT NULL CHECK (checked_by IN ('system','you')),
+  checked_by TEXT NOT NULL CHECK (checked_by IN ('system','you','claude')),   -- claude = checked while making the clip
   note       TEXT,
   PRIMARY KEY (clip_id, rule_id)
 );
@@ -97,7 +101,7 @@ CREATE TABLE posts (
   posted_at    TEXT,
   submitted_at TEXT,
   review       TEXT NOT NULL DEFAULT 'not_submitted'
-               CHECK (review IN ('not_submitted','pending','approved','rejected')),
+               CHECK (review IN ('not_submitted','pending','approved','rejected','deleted')),
   review_note  TEXT,
   UNIQUE (clip_id, account_id)                 -- stops the same clip going out twice
 );
@@ -113,6 +117,30 @@ CREATE TABLE channel_videos (
   views        INTEGER,
   seen_at      TEXT NOT NULL,
   PRIMARY KEY (account_id, video_id)
+);
+
+-- Public view counts from YouTube's own channel lists, for the Channels screen. They never decide what's a duplicate: the table above does that.
+CREATE TABLE feeds (
+  channel_ref TEXT PRIMARY KEY,                -- 'UC...'
+  name        TEXT,                            -- what YouTube calls the channel
+  watched     INTEGER NOT NULL DEFAULT 0 CHECK (watched IN (0,1)),   -- 1 = added only to see its numbers, nothing is ever posted to it
+  read_at     TEXT,                            -- the last time it worked
+  error       TEXT                             -- why the last try didn't work, NULL = it did
+);
+CREATE TABLE feed_videos (                     -- what's in each list right now, the latest 15
+  video_id     TEXT PRIMARY KEY,
+  channel_ref  TEXT NOT NULL REFERENCES feeds(channel_ref) ON DELETE CASCADE,
+  title        TEXT NOT NULL,
+  short        INTEGER NOT NULL CHECK (short IN (0,1)),
+  published_at TEXT NOT NULL,
+  views        INTEGER NOT NULL,
+  likes        INTEGER
+);
+CREATE TABLE feed_views (                      -- older counts, at most one an hour and only when it changed
+  video_id TEXT NOT NULL,
+  views    INTEGER NOT NULL,
+  taken_at TEXT NOT NULL,
+  PRIMARY KEY (video_id, taken_at)
 );
 
 CREATE TABLE view_snapshots (
@@ -147,7 +175,7 @@ SELECT p.id AS post_id, c.name AS campaign, cl.title AS clip, a.platform, a.hand
   p.url, p.review, v.platform_views, v.cr_views,
   v.platform_views - v.cr_views AS view_gap,
   CASE
-    WHEN p.review = 'rejected' THEN 0
+    WHEN p.review IN ('rejected','deleted') THEN 0
     WHEN c.pay_model NOT IN ('cpm','per_post') THEN NULL
     WHEN COALESCE(v.cr_views, v.platform_views, 0) < c.min_views THEN 0
     WHEN c.pay_model = 'per_post' THEN ROUND(c.rate_usd * (1 - c.fee_pct / 100.0), 2)

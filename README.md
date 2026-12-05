@@ -8,6 +8,7 @@ A dashboard that runs on your own Mac for clipping campaigns (Whop, Content Rewa
 - **Countdown:** how long you have left to submit each link.
 - **No double posts:** it knows which videos are already on your channel.
 - **Folders:** every video gets its own folder with its title, description and posting history.
+- **Channels:** every YouTube channel on one screen, with the views of its latest videos. It updates by itself, without a login.
 - **Numbers:** your views, their count, what you should earn and what was paid.
 
 It starts empty. Your campaigns, accounts and videos stay on your Mac, in a `data` folder that Git ignores.

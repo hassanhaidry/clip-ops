@@ -1,8 +1,8 @@
-import { createContext, useContext, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import * as L from '../../logic/logic.ts';
 
-export interface State { world: L.World; snapshots: L.Snapshot[]; mac: L.Machines['mac']; box: { up: boolean; credits: number; at: number } | null; times: string[]; runs: string[] | null; awake: number | null }
-export interface Ctx { s: State; now: number; act: (action: string, data?: object, done?: string) => Promise<any>; open: (what: string, id?: number) => void; go: (screen: string) => void; clip: (id: number | null) => void; toast: (m: string) => void }
+export interface State { world: L.World; snapshots: L.Snapshot[]; channels: L.Channel[]; mac: L.Machines['mac']; box: { up: boolean; credits: number; at: number } | null; times: string[]; runs: string[] | null; awake: number | null }
+export interface Ctx { s: State; now: number; act: (action: string, data?: object, done?: string) => Promise<any>; open: (what: string, id?: number) => void; go: (screen: string) => void; refresh: () => Promise<any>; clip: (id: number | null) => void; toast: (m: string) => void }
 export const C = createContext<Ctx>(null!);
 export const useApp = () => useContext(C);
 
@@ -15,7 +15,13 @@ const ICON: Record<string, string> = {
   check: 'M20 6 9 17l-5-5', x: 'M18 6 6 18M6 6l12 12', ask: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3M12 17h.01',
   warn: 'm21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3M12 9v4M12 17h.01', copy: 'M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2ZM4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2',
   folder: 'M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z',
+  channels: 'M4 7h16a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2ZM17 2l-5 5-5-5', refresh: 'M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5',
   chat: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z',
+  sun: 'M12 3v2M12 19v2M5 5l1.5 1.5M17.5 17.5 19 19M3 12h2M19 12h2M5 19l1.5-1.5M17.5 6.5 19 5M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z', moon: 'M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z',
+  eye: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12ZM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z', cash: 'M3 6h18v12H3zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6ZM6 9v.01M18 15v.01', play: 'm8 5 11 7-11 7V5Z',
+  youtube: 'M2.5 17a24 24 0 0 1 0-10 2 2 0 0 1 1.4-1.4 49.6 49.6 0 0 1 16.2 0A2 2 0 0 1 21.5 7a24 24 0 0 1 0 10 2 2 0 0 1-1.4 1.4 49.6 49.6 0 0 1-16.2 0A2 2 0 0 1 2.5 17M10 15l5-3-5-3z', tiktok: 'M9 12a4 4 0 1 0 4 4V2a5 5 0 0 0 5 5', instagram: 'M7 2h10a5 5 0 0 1 5 5v10a5 5 0 0 1-5 5H7a5 5 0 0 1-5-5V7a5 5 0 0 1 5-5ZM16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37ZM17.5 6.5h.01',
+  pencil: 'M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z', trash: 'M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6', link: 'M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71',
+  arrow: 'M5 12h14M12 5l7 7-7 7', arrowup: 'M7 17 17 7M7 7h10v10', settings: 'M20 7h-9M14 17H5M17 14a3 3 0 1 0 0 6 3 3 0 0 0 0-6ZM7 4a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z',
   phone: 'M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM12 18h.01', plus: 'M5 12h14M12 5v14',
 };
 export const I = ({ n }: { n: string }) => <svg className="i" viewBox="0 0 24 24" aria-hidden="true"><path d={ICON[n]} /></svg>;
@@ -31,6 +37,18 @@ export const dayName = (t: number, now: number) => { const d = Math.round((new D
 /** For the middle of a sentence. */
 export const onDay = (t: number, now: number) => dayName(t, now).replace(/^To/, 'to');
 
+/** A number that counts up to its new value, so a change catches the eye. */
+export function Count({ v, f = num }: { v: number; f?: (n: number) => string }) {
+  const [shown, setShown] = useState(0), from = useRef(0);
+  useEffect(() => {
+    const a = from.current, start = performance.now(), still = matchMedia('(prefers-reduced-motion: reduce)').matches; let raf = 0;
+    const tick = (t: number) => { const k = still ? 1 : Math.min(1, (t - start) / 900), x = a + (v - a) * (1 - (1 - k) ** 3); setShown(x); from.current = x; if (k < 1) raf = requestAnimationFrame(tick); };
+    raf = requestAnimationFrame(tick); return () => cancelAnimationFrame(raf);
+  }, [v]);
+  return <>{f(Number.isInteger(v) ? Math.round(shown) : shown)}</>;
+}
+/** One square of the scoreboard across the top of a screen. */
+export const Stat = ({ label, icon, v, f, note, tone = '' }: { label: string; icon?: string; v: number; f?: (n: number) => string; note?: ReactNode; tone?: string }) => <div className={tone}><span className="label">{icon && <I n={icon} />}{label}</span><b className="num"><Count v={v} f={f} /></b>{note && <span className="small quiet">{note}</span>}</div>;
 export const Tag = ({ tone = '', icon, children }: { tone?: string; icon?: string; children: ReactNode }) => <span className={`state ${tone}`}>{icon && <I n={icon} />}{children}</span>;
 export const Plat = ({ a }: { a: L.Account }) => <span className={`plat ${a.platform}`}>{NAME[a.platform]}</span>;
 export function Btn({ main, icon, children, ...rest }: { main?: boolean; icon?: string; children: ReactNode } & React.ButtonHTMLAttributes<HTMLButtonElement>) { return <button type="button" {...rest} className={`btn ${main ? 'main' : ''}`}>{icon && <I n={icon} />}{children}</button>; }
@@ -70,7 +88,7 @@ export function PostState({ p, short }: { p: L.Post; short?: boolean }) {
     return t === 'none' ? <Tag tone="soon" icon="calendar">Needs a time</Tag> : t === 'late' ? <Tag tone="urgent" icon="warn">Missed its time</Tag> : <Tag icon="today">{short ? 'Claude posts it' : when}</Tag>;
   }
   if (w) return w.tone === 'missed' ? <Tag tone="urgent" icon="x">Missed the window</Tag> : <Tag tone={w.tone === 'calm' ? '' : w.tone} icon="today">{w.minutesLeft} min to submit</Tag>;
-  return p.review === 'approved' ? <Tag tone="good" icon="check">Approved</Tag> : p.review === 'rejected' ? <Tag tone="urgent" icon="x">Rejected</Tag> : <Tag icon="today">In review</Tag>;
+  return p.review === 'approved' ? <Tag tone="good" icon="check">Approved</Tag> : p.review === 'rejected' ? <Tag tone="urgent" icon="x">Rejected</Tag> : p.review === 'deleted' ? <Tag icon="x">Deleted</Tag> : <Tag icon="today">In review</Tag>;
 }
 export function useCopy() { const { toast } = useApp(); return (t: string, m: string) => navigator.clipboard.writeText(t).then(() => toast(m), () => toast('Your browser blocked copying.')); }
 
@@ -82,6 +100,7 @@ export function PostActions({ p }: { p: L.Post }) {
     {p.status === 'failed' && p.failNote && <p className="small">{p.failNote}</p>}
     {p.status === 'posting' && <p className="small">Look at the channel first. If it's there, paste the link. If not, try again.</p>}
     {p.status === 'queued' && p.route !== 'manual' && <p className="small quiet">{p.dueAt ? 'Claude posts it at that time. ' : 'Give it a time, or tell Claude “post it now”. '}You can also post it yourself and paste the link.</p>}{['queued', 'failed'].includes(p.status) && <div className="row"><When p={p} /></div>}
+    {L.paidOn(c, camp) && <p className="small quiet">If you post it yourself, turn on {a.platform === 'youtube' ? 'Paid promotion' : 'the paid partnership label'} when you upload.</p>}
     <div className="row"><Btn icon="copy" onClick={() => copy(c.caption, 'Caption copied')}>Copy caption</Btn>{c.hasFile && <Btn onClick={() => open('finder', c.id)}>Show video</Btn>}{p.status !== 'draft_sent' && <Btn onClick={() => open('channel', a.id)}>Open {NAME[a.platform]}</Btn>}
       {p.status === 'posting' && <Btn onClick={() => act('post.retry', { id: p.id }, 'Now give it a new time')}>Not live, try again</Btn>}{['failed', 'queued'].includes(p.status) && <Btn onClick={() => act('post.cancel', { id: p.id }, 'Channel removed')}>Don't post here</Btn>}</div>
     <form className="row" onSubmit={e => { e.preventDefault(); act('post.live', { id: p.id, url, postedAt: ago ? Date.now() - ago * L.MIN : undefined }, 'Link saved. Submit it next.').then(r => r && setUrl('')); }}><input className="field grow" value={url} onChange={e => setUrl(e.target.value)} placeholder={`Paste the ${NAME[a.platform]} link`} aria-label={`${NAME[a.platform]} link`} /><select className="field" aria-label="When you posted it" value={ago} onChange={e => setAgo(+e.target.value)}><option value={0}>Just now</option>{[5, 10, 15, 20, 25, 30, 60].map(m => <option key={m} value={m}>{m === 60 ? 'An hour ago' : `${m} min ago`}</option>)}</select><button className="btn" disabled={!url.trim()}>I posted it</button></form>

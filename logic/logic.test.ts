@@ -84,6 +84,7 @@ test('daily gains come from running totals', () => {
   const w = { campaigns: [], accounts: [acc(1, 'youtube')], clips: [], posts: [post()] }, d = [0, 1, 2].map(k => now + k * L.DAY);
   const at = (k: number, views: number) => ({ postId: 1, views, at: d[0] + k * L.DAY });
   assert.deepEqual(L.dailyGains([at(-.5, 100), at(.2, 150), at(.9, 180), at(2.1, 500)], w, d).youtube, [80, 0, 320]);
+  assert.deepEqual(L.viewTotals([at(-.5, 100), at(.2, 150), at(.9, 180), at(2.1, 500)], w, d).youtube, [180, 180, 500], 'the total at the end of each day');
 });
 test('most urgent action comes first and missed windows are left out', () => {
   const w = { campaigns: [camp()], accounts: [acc(1, 'youtube'), acc(2, 'tiktok')], clips: [clip({ status: 'approved' }), clip({ id: 2 })],
@@ -160,4 +161,16 @@ test('free times skip the past and what is taken on that channel', () => {
 test('the Mac stays awake until the last post of the next day', () => {
   const q = (h: number, o = {}) => post({ id: h, accountId: h, status: 'queued', postedAt: null, url: null, route: 'chrome', dueAt: now + h * L.HOUR, ...o }), w = (...posts: L.Post[]) => ({ campaigns: [camp()], accounts: [], clips: [clip()], posts }), h = (...p: L.Post[]) => { const t = L.awakeUntil(w(...p), now); return t && (t - now) / L.HOUR; };
   assert.deepEqual([h(), h(q(2), q(5), q(30)), h(q(3, { route: 'manual' })), h(q(-2)), h(q(1, { status: 'failed' }))], [null, 6.5, null, null, null]);
+});
+test('budget left and when to keep posting', () => {
+  const c = (used: number | null, total: number | null, at: number | null = now) => ({ id: 1, name: 'x', payModel: 'cpm', rateUsd: 1, minViews: 0, maxPayUsd: null, feePct: 10, submitWithinMin: 30, status: 'active', rules: [], budgetUsd: total, budgetUsedUsd: used, budgetAt: at }) as L.Campaign;
+  assert.equal(L.budgetLeft(c(null, null), now), null);
+  assert.deepEqual(L.budgetLeft(c(800, 10000), now), { used: 800, total: 10000, left: 9200, pct: 8, tone: 'plenty', old: false });
+  assert.equal(L.budgetLeft(c(9500, 10000), now)!.tone, 'almost'); assert.equal(L.budgetLeft(c(10000, 10000), now)!.tone, 'gone');
+  assert.equal(L.budgetLeft(c(1, 10, now - 6 * L.HOUR), now)!.old, true, 'a reading older than a few runs is old');
+});
+test('rule summary says who checked what', () => {
+  const camp = { id: 1, name: 'x', payModel: 'cpm', rateUsd: 1, minViews: 0, maxPayUsd: null, feePct: 10, submitWithinMin: 30, status: 'active', rules: [1, 2, 3, 4].map(id => ({ id, kind: 'must', text: 'r' + id, confirmed: true })) } as L.Campaign;
+  const clip = { checks: { 1: 'pass', 2: 'pass', 3: 'fail' }, checkedBy: { 1: 'system', 2: 'claude', 3: 'claude' } } as unknown as L.Clip, s = L.ruleSummary(clip, camp);
+  assert.deepEqual([s.all, s.app, s.claude, s.you, s.fail.map(r => r.id), s.open.map(r => r.id)], [4, 1, 1, 0, [3], [4]]);
 });

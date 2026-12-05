@@ -34,9 +34,12 @@ Approving doesn't post anything by itself. A clip needs a time, or you tell Clau
 **You can approve only when all of these are true**
 - The campaign is active and you've confirmed its rules.
 - Every rule passes. A broken rule means send it back. An "unsure" rule needs you to watch and tap "Looks fine".
+- Who checked it is kept: the app (automatic rules like a hashtag), Claude while making the clip, or you. So you only watch the clip; the rules Claude marked unsure or broken are the only ones shown to you. Filing a new video clears the checks.
 - The post caption is filled in.
 
 YouTube uses the clip's own title when it has one. Otherwise it's the clip name without its number, plus #shorts.
+
+**Paid partnership** is a switch on each clip. It starts on when a "must" rule of the campaign mentions paid partnership or paid promotion, and off otherwise. You can change it until posting starts. It only says whether the platform's own box gets ticked. Nothing is added to the video.
 
 ## The campaign folder
 
@@ -76,8 +79,16 @@ It starts when the post goes live. When you post something yourself, pick how lo
 - **Expected pay** = views / 1,000 x rate, up to the cap, minus the fee. Under the minimum it is $0.
 - Content Rewards' view count is used when there is one, because that's what they pay on. Before that, the platform's count.
 - Pools and retainers show no estimate, since pay depends on other people or on the whole cycle.
-- If Content Rewards counts over 10% fewer views than the platform, the post is flagged.
+- If Content Rewards counts over 10% fewer views than the platform, the post is flagged. Their count is held against the platform's count from the same moment, not today's.
 - A clip moves to Closed 40 days after submission: 30 days of earning, then a last 10-day payout round.
+
+## Channel numbers
+
+- They come from YouTube's public list of each channel: the latest 15 videos with views and likes. No login and no key. The app reads it only when asked: the Channels screen's button, or `cli views` once per posting batch. The user turned the automatic 15-minute reading off on 2026-12-05.
+- A failed try keeps the old numbers and says how old they are.
+- **In 24 hours** = views now minus the views a day ago. A video posted in the last 24 hours starts from 0. An older video shows a dash until the app has watched it for a day.
+- These lists only hold public videos and no file names, so they never decide what's a duplicate.
+- A channel you only watch isn't an account: it can't be picked for a clip.
 
 ## Where a clip renders
 
@@ -86,3 +97,7 @@ It starts when the post goes live. When you post something yourself, pick how lo
 ## Numbers I chose
 
 These are my starting points, all at the top of `logic.ts` or in `submitWindow`: the 15 and 5 minute warnings, the 10% view gap, the 34 credits and the 10 GB limit.
+
+## Campaign budget
+
+Claude reads each active campaign's budget from its Content Rewards page on every scheduled run (every 2 hours) and saves what's used and the total. Under 70% used is plenty, so keep posting. From 70% it's getting low, from 90% it's almost gone, and at 100% posting more earns nothing. A reading over 5 hours old is shown as old.

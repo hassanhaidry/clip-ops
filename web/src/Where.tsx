@@ -32,7 +32,7 @@ export function useWhere() {
     }
     if (k === 'submitted') { const sent = ps.filter(p => p.submittedAt), p = sent.at(-1)!, bad = sent.find(p => p.review === 'rejected'); return bad ? at(null, `${place} rejected it${bad.reviewNote ? `: ${bad.reviewNote}` : ''}`, 'urgent') : at(null, `${p.review === 'approved' ? `Approved on ${place}` : `In review on ${place}`}, sent ${onDay(p.submittedAt!, now)} at ${clock(p.submittedAt!)}`); }
     if (k === 'printing') return at(null, `${usd(ps.reduce((t, p) => t + (L.expectedNet(p, camp) ?? 0), 0))} expected`);
-    return at(null, k === 'duplicate' ? `Already on ${w.accounts.filter(a => L.liveCopy(c, a.id, w)).map(a => `${NAME[a.platform]} ${a.handle}`).join(', ')}` : c.status === 'rejected' ? 'Dropped' : 'Finished');
+    return at(null, k === 'duplicate' ? `Already on ${w.accounts.filter(a => L.liveCopy(c, a.id, w)).map(a => `${NAME[a.platform]} ${a.handle}`).join(', ')}` : c.status === 'rejected' ? 'Dropped' : ps.some(p => p.review === 'deleted') ? `Deleted from ${place}` : 'Finished');
   };
 }
 export const WhereLine = ({ at }: { at: Spot }) => <span className={`where ${at.tone}`}>{at.tone === 'urgent' && <I n="warn" />}<span>{at.who && <b>{at.who}</b>}{at.text}</span></span>;

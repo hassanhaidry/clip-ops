@@ -15,7 +15,7 @@ else if (cmd === 'upload' && a) show(await call('upload/' + Number(a)));
 else if (cmd === 'due') show(await call('due'));
 else if (cmd === 'views') { await call('refresh', {}); show((await call('state')).channels.map((c: any) => ({ name: c.name, readAt: c.readAt, error: c.error, videos: c.videos.length }))); } // reads YouTube's public views once
 else if (cmd === 'wait') { // costs nothing while it waits: it only asks the app on this Mac
-  const end = Date.now() + Math.min(Number(a) || 110, 115) * 60000; let d = await call('due'); // a short restart of the app doesn't end the wait
+  const end = Date.now() + Math.min(Number(a) || 170, 175) * 60000; let d = await call('due'); // a short restart of the app doesn't end the wait
   while (!d.clips.length && Date.now() < end) { await new Promise(r => setTimeout(r, 20000)); d = await call('due', undefined, 36); }
   show(d);
 }

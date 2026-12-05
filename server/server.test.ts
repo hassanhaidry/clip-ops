@@ -216,3 +216,13 @@ test('Claude checks the rules while making, and the budget is saved as read', ()
   s.act('campaign.budget', { id: c, used: 800, total: 10000 }, [], 1000); const camp = s.world().campaigns[0];
   assert.deepEqual([camp.budgetUsedUsd, camp.budgetUsd, camp.budgetAt], [800, 10000, 1000]);
 });
+test('night slots: a plan is checked, a clip is approved into the next slot, and waiting clips are filled', () => {
+  const { s, c, yt } = setup(), now = Date.now(); s.act('rules.confirm', { campaignId: c }); s.act('account.save', { id: yt, chromeProfile: 'Profile 1' });
+  const id = s.act('clip.file', { campaignId: c, file: 'DEMO 07 - Test.mp4' }).id; s.act('clip.check', { id, ruleId: 'rest', result: 'pass' });
+  assert.throws(() => s.act('clip.approve', { id, night: true }), /off/); assert.throws(() => s.act('night.save', { on: true }), /at least one channel/); assert.throws(() => s.act('night.save', { accountIds: [99] }), /doesn't exist/);
+  s.act('night.save', { on: true, accountIds: [yt], perChannel: 3 }); assert.deepEqual(s.night(), { on: true, start: '18:00', perChannel: 3, gapMin: 180, staggerMin: 10, accountIds: [yt] });
+  s.act('clip.approve', { id, night: true }); const p = s.world().posts[0], slots = [0, 1, 2].flatMap(d => [0, 3, 6].map(h => new Date(new Date(now).getFullYear(), new Date(now).getMonth(), new Date(now).getDate() + d - 1, 18 + h).getTime()));
+  assert.ok(slots.includes(p.dueAt!) && p.dueAt! > now + 15 * MIN && p.accountId === yt && p.route === 'chrome');
+  s.act('clip.reopen', { id }); s.act('clip.check', { id, ruleId: 'rest', result: 'pass' }); s.act('clip.approve', { id, accountIds: [yt] }); assert.equal(s.world().posts[0].dueAt, null);
+  assert.deepEqual(s.act('night.fill', {}).placed.length, 1); assert.ok(slots.includes(s.world().posts[0].dueAt!)); assert.deepEqual(s.act('night.fill', {}).placed, []);
+});

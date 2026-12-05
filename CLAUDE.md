@@ -21,7 +21,7 @@ npm run -s cli -- do <action> '<json>'        every action is listed in server/s
 
 **"Make clips"**: use the user's own clip-making skill if there is one. When you start a clip, `clip.start {campaignId, title: "DEMO 04 - Working title", doing: "Cutting", chatTitle: "<this chat's title>"}` puts it in Making, and `clip.step {id, to: "rendering", doing: "Rendering"}` says what's happening. The command adds this chat's id by itself, so the user can open the chat from the clip. One number is one clip: the finished video lands on it even if the title changed. Save the finished video loose in the campaign folder, with `same name.md` beside it holding `## Title` (for YouTube) and `## Description`. The app puts it in the user's review within a few minutes, with that title and description, and moves it into its own folder. `clip.file {campaignId, file}` does it at once.
 
-**Check the rules while you make it** (user's rule, 2026-12-05): the user only watches the clip and approves or sends it back, without reading the rules. Once the clip is filed, hold it against every rule of its campaign. Then `clip.check {id, ruleId: 'rest', result: 'pass', by: 'claude'}` marks the ones you're sure of (the app keeps its own checks). A rule you're unsure of or that fails: first `clip.check {id, ruleId, result: 'unsure' or 'fail', by: 'claude', note}` with a short note, so it's the only one the user looks at. Filing a new video clears the checks, so check again after it.
+**Check the rules while you make it**: the user only watches the clip and approves or sends it back, without reading the rules. Once the clip is filed, hold it against every rule of its campaign. Then `clip.check {id, ruleId: 'rest', result: 'pass', by: 'claude'}` marks the ones you're sure of (the app keeps its own checks). A rule you're unsure of or that fails: first `clip.check {id, ruleId, result: 'unsure' or 'fail', by: 'claude', note}` with a short note, so it's the only one the user looks at. Filing a new video clears the checks, so check again after it.
 
 **The campaign folder**: the app writes `README.md` there and `details.md` in each video's folder after every change. Don't edit them, change things through the app. `folder.tidy {campaignId}` sorts videos that are still loose. Never rename a video file: its name is how duplicates are found.
 
@@ -53,11 +53,9 @@ npm run -s cli -- do <action> '<json>'        every action is listed in server/s
 
 Never connect or remove a channel in their settings: the user does that.
 
-**When every post of the session is live and submitted** (user's rule, 2026-12-04):
+**When every post of the session is live and submitted**:
 1. Recheck all of them together. On the channel: Public, with the right title, description, Paid promotion and Audience. On the submissions page: there once, for the right campaign. In the app: `state posts` says `posted` with a `submittedAt`. Fix what's wrong, or tell the user.
-1. Update every earlier post too (user's rule, 2026-12-05). This is the only regular number check: once per batch, here. At any other time, ask the user before checking or saving views, and don't repeat a check in the same session. On https://contentrewards.com/c/submissions save each card's views with `post.views {id, source: 'content_rewards', views}`. Check the Approved, Rejected and Deleted tabs and save that with `post.review`. Run `npm run -s cli -- views` once to read YouTube's views (the app no longer reads them by itself). The user deletes the clips that stay at 0 views, so a link under Deleted, or a video gone private, is theirs: `post.review {id, review: 'deleted'}`. Never resubmit or repost it. Tell the user the totals in one short list.
-2. Close every Chrome profile on this Mac except the user's own, the one named `whop.chromeName` (`mortall_01`). List the windows and their tabs with AppleScript first and close by window id. Keep the window where Content Rewards shows `whop.user`. Leave a window open, and say so, if something in it is unfinished: an upload, another post, a form someone is filling in.
-3. Never do this while a post still has to go out or be submitted, and never touch windows that aren't `onThisComputer`.
+2. Update every earlier post too. This is the only regular number check: once per batch, here. At any other time, ask the user before checking or saving views, and don't repeat a check in the same session. On https://contentrewards.com/c/submissions save each card's views with `post.views {id, source: 'content_rewards', views}`. Check the Approved, Rejected and Deleted tabs and save that with `post.review`. Run `npm run -s cli -- views` once to read YouTube's views (the app no longer reads them by itself). A link under Deleted, or a video gone private, was taken down on purpose: `post.review {id, review: 'deleted'}`. Never resubmit or repost it. Tell the user the totals in one short list.
 
 **"Check my linked channels"**: in that same window open https://contentrewards.com/c/settings, the Accounts tab, and save every row that says Connected with `whop.sync {accounts: [{platform, handle}]}`.
 
@@ -91,6 +89,8 @@ The app also calls the user by itself: 12 minutes after a clip goes public witho
 ## Not built yet
 
 TikTok and Instagram are posted by the user; the iPhone route is untested. Renders aren't started from the app.
+
+`npm run -s robot -- proof` is a test of posting without Claude. A script (`robot/proof.ts`, the only code that needs a package) drives a Chrome with its own profile in `data/robot/chrome`, where the user signs in themselves. It uploads one private test video and opens the submit form without sending it. It isn't wired into the app, and it hasn't run against YouTube or Content Rewards yet.
 
 ## Code
 

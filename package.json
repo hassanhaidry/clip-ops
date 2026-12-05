@@ -8,9 +8,11 @@
   "scripts": {
     "start": "vite build --logLevel warn && node server/main.ts",
     "cli": "node server/cli.ts",
-    "check": "tsc --noEmit && node --test logic/*.test.ts server/*.test.ts"
+    "check": "tsc --noEmit && node --test logic/*.test.ts server/*.test.ts",
+    "robot": "node robot/proof.ts"
   },
   "dependencies": {
+    "playwright-core": "^1.65.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

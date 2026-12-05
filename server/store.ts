@@ -11,7 +11,7 @@ const no = (why: string): never => { throw new Refused(why); };
 const toSql = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
 const toMs = (s: unknown) => (s ? Date.parse(String(s).replace(' ', 'T') + 'Z') : null);
 const home = (p: string) => p.replace(/^~(?=\/|$)/, homedir());
-const VERSION = 4; // raise it when schema.sql changes
+const VERSION = 8; // raise it when schema.sql changes
 const HOSTS: Record<L.Platform, string[]> = { youtube: ['youtube.com', 'youtu.be'], instagram: ['instagram.com'], tiktok: ['tiktok.com'] };
 
 const MAKING: L.ClipStatus[] = ['idea', 'editing', 'rendering'];
@@ -65,22 +65,33 @@ export class Store {
     const rules = this.all('SELECT * FROM rules ORDER BY id'), checks = this.all('SELECT * FROM clip_checks'), links = this.all('SELECT * FROM campaign_accounts');
     const last = (src: string) => new Map(this.all(`SELECT post_id, views FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY post_id ORDER BY taken_at DESC, id DESC) n FROM view_snapshots WHERE source = ?) WHERE n = 1`, src).map(r => [r.post_id, r.views]));
     const pv = last('platform'), cv = last('content_rewards'), paid = new Map(this.all('SELECT post_id, SUM(net_usd) s FROM payouts GROUP BY post_id').map(r => [r.post_id, r.s]));
+    const live = new Map(this.all('SELECT video_id, views FROM feed_videos').map(r => [r.video_id, r.views])), both = (a?: number, b?: number) => (a == null && b == null ? null : Math.max(a ?? 0, b ?? 0));
+    // The platform's count from when Content Rewards' was written down, so a count that keeps growing isn't held against an old one.
+    const then = (id: number) => cv.has(id) ? this.one(`SELECT v.views FROM view_snapshots v, (SELECT datetime(MAX(taken_at), '+5 minutes') t FROM view_snapshots WHERE post_id = ? AND source = 'content_rewards') c WHERE v.post_id = ? AND v.source = 'platform' ORDER BY v.taken_at > c.t, CASE WHEN v.taken_at > c.t THEN julianday(v.taken_at) ELSE -julianday(v.taken_at) END, v.id DESC LIMIT 1`, id, id)?.views ?? null : null;
     return {
       devices, whop: this.setting('whop'),
       campaigns: this.all('SELECT * FROM campaigns ORDER BY id').map(c => ({ id: c.id, name: c.name, payModel: c.pay_model, rateUsd: c.rate_usd ?? 0, minViews: c.min_views, maxPayUsd: c.max_pay_usd, feePct: c.fee_pct,
-        submitWithinMin: c.submit_within_min, status: c.status, sourceUrl: c.source_url, briefText: c.brief_text, folder: c.folder, captionTemplate: c.caption_template, multiChannel: !!c.multi_channel,
+        submitWithinMin: c.submit_within_min, status: c.status, sourceUrl: c.source_url, briefText: c.brief_text, folder: c.folder, captionTemplate: c.caption_template, multiChannel: !!c.multi_channel, budgetUsd: c.budget_usd, budgetUsedUsd: c.budget_used_usd, budgetAt: toMs(c.budget_at),
         rules: rules.filter(r => r.campaign_id === c.id).map(r => ({ id: r.id, kind: r.kind, text: r.text, confirmed: !!r.confirmed, auto: r.auto })) })),
       accounts: this.all("SELECT * FROM accounts WHERE active = 1 AND platform IN ('youtube','tiktok','instagram') ORDER BY id").map(a => ({ id: a.id, platform: a.platform, handle: a.handle, connected: !!a.connection_ref, channelRef: a.channel_ref,
         chromeName: a.chrome_name, chromeProfile: a.chrome_profile, route: a.route, campaignIds: links.filter(l => l.account_id === a.id).map(l => l.campaign_id) })),
-      clips: this.all('SELECT * FROM clips ORDER BY id').map(c => ({ id: c.id, campaignId: c.campaign_id, title: c.title, postTitle: c.post_title, caption: c.caption ?? '', status: c.status, seconds: c.seconds, hasFile: !!c.file_path, file: c.file_path ? basename(c.file_path) : null,
+      clips: this.all('SELECT * FROM clips ORDER BY id').map(c => ({ id: c.id, campaignId: c.campaign_id, title: c.title, postTitle: c.post_title, caption: c.caption ?? '', paidPartnership: c.paid_partnership == null ? null : !!c.paid_partnership, status: c.status, seconds: c.seconds, hasFile: !!c.file_path, file: c.file_path ? basename(c.file_path) : null,
         chatId: c.chat_id, chatTitle: c.chat_title, doing: c.doing, doingAt: toMs(c.doing_at),
-        checks: Object.fromEntries(checks.filter(k => k.clip_id === c.id).map(k => [k.rule_id, k.result])) })),
+        checks: Object.fromEntries(checks.filter(k => k.clip_id === c.id).map(k => [k.rule_id, k.result])), checkedBy: Object.fromEntries(checks.filter(k => k.clip_id === c.id).map(k => [k.rule_id, k.checked_by])), checkNotes: Object.fromEntries(checks.filter(k => k.clip_id === c.id && k.note).map(k => [k.rule_id, k.note])) })),
       posts: this.all('SELECT * FROM posts ORDER BY id').map(p => ({ id: p.id, clipId: p.clip_id, accountId: p.account_id, status: p.status, route: p.route, url: p.url, failNote: p.fail_note, failPart: p.fail_part, chatId: p.chat_id, reviewNote: p.review_note,
-        draftSentAt: toMs(p.draft_sent_at), dueAt: toMs(p.due_at), postedAt: toMs(p.posted_at), submittedAt: toMs(p.submitted_at), review: p.review, platformViews: pv.get(p.id) ?? null, crViews: cv.get(p.id) ?? null, paidUsd: paid.get(p.id) ?? 0 })),
+        draftSentAt: toMs(p.draft_sent_at), dueAt: toMs(p.due_at), postedAt: toMs(p.posted_at), submittedAt: toMs(p.submitted_at), review: p.review, platformViews: both(pv.get(p.id), live.get(videoId(p.url))), platformThen: then(p.id), crViews: cv.get(p.id) ?? null, paidUsd: paid.get(p.id) ?? 0 })),
       videos: this.all('SELECT * FROM channel_videos ORDER BY published_at DESC').map(v => ({ accountId: v.account_id, videoId: v.video_id, file: v.file, title: v.title, privacy: v.privacy, publishedAt: toMs(v.published_at), views: v.views, seenAt: toMs(v.seen_at)! })),
     };
   }
-  snapshots(): L.Snapshot[] { return this.all("SELECT post_id, views, taken_at FROM view_snapshots WHERE source = 'platform'").map(r => ({ postId: r.post_id, views: r.views, at: toMs(r.taken_at)! })); }
+  /** The last count of each day for every post. */
+  snapshots(): L.Snapshot[] { return this.all("SELECT post_id, views, taken_at FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY post_id, date(taken_at, 'localtime') ORDER BY taken_at DESC, id DESC) n FROM view_snapshots WHERE source = 'platform') WHERE n = 1").map(r => ({ postId: r.post_id, views: r.views, at: toMs(r.taken_at)! })); }
+  /** The YouTube channels whose public numbers are shown: the ones you post to, then the ones you only watch. */
+  channels(now = Date.now()): L.Channel[] {
+    const feeds = this.all('SELECT * FROM feeds'), mine = this.all("SELECT id, handle, channel_ref FROM accounts WHERE active = 1 AND platform = 'youtube' AND channel_ref IS NOT NULL ORDER BY id");
+    const videos = this.all('SELECT f.*, (SELECT views FROM feed_views h WHERE h.video_id = f.video_id AND h.taken_at <= ? ORDER BY h.taken_at DESC LIMIT 1) before FROM feed_videos f ORDER BY f.published_at DESC', toSql(now - L.DAY));
+    const one = (ref: string, accountId: number | null, name: string): L.Channel => { const f = feeds.find(x => x.channel_ref === ref); return { ref, accountId, name: f?.name || name, readAt: toMs(f?.read_at), error: f?.error ?? null, videos: videos.filter(v => v.channel_ref === ref).map(v => { const at = toMs(v.published_at)!, before = v.before ?? (now - at < L.DAY ? 0 : null); return { ref, videoId: v.video_id, title: v.title, short: !!v.short, publishedAt: at, views: v.views, likes: v.likes, gained: before === null ? null : v.views - before }; }) }; };
+    return [...mine.filter((a, i) => mine.findIndex(x => x.channel_ref === a.channel_ref) === i).map(a => one(a.channel_ref, a.id, a.handle)), ...feeds.filter(f => f.watched && !mine.some(a => a.channel_ref === f.channel_ref)).map(f => one(f.channel_ref, null, 'New channel'))];
+  }
   remember(key: string, v: unknown) { this.save(key, v); }
   private save(key: string, v: unknown) { this.run('INSERT INTO settings(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', key, JSON.stringify(v)); }
   setting(key: string) { const r = this.one('SELECT value FROM settings WHERE key = ?', key); return r ? JSON.parse(r.value) : null; }
@@ -181,6 +192,12 @@ export class Store {
       if (p.id) { this.run('UPDATE campaigns SET name=?, source_url=?, brief_text=?, pay_model=?, rate_usd=?, min_views=?, max_pay_usd=?, fee_pct=?, submit_within_min=?, folder=?, caption_template=?, multi_channel=? WHERE id=?', ...v, p.id); return { id: p.id }; }
       return { id: this.run("INSERT INTO campaigns(name, source_url, brief_text, pay_model, rate_usd, min_views, max_pay_usd, fee_pct, submit_within_min, folder, caption_template, multi_channel, status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'draft')", ...v) };
     },
+    /** The budget as the campaign page shows it, read by Claude on every scheduled run. */
+    'campaign.budget': (p, w, now) => {
+      const c = need(w.campaigns, p.id, 'campaign'), total = Number(p.total), used = Number(p.used);
+      if (!(total > 0) || !(used >= 0)) no('Send the budget as two numbers: used and total, in dollars.'); if (used > total * 1.05) no('More is used than the whole budget. Read it again.');
+      this.run('UPDATE campaigns SET budget_usd=?, budget_used_usd=?, budget_at=? WHERE id=?', total, Math.min(used, total), toSql(now), c.id);
+    },
     'campaign.status': (p, w) => { const c = need(w.campaigns, p.id, 'campaign'); if (p.status === 'active' && (!c.rules.length || c.rules.some(r => !r.confirmed))) no('Add the rules and confirm them first.'); this.run('UPDATE campaigns SET status=? WHERE id=?', p.status, c.id); },
     'rule.save': (p, w) => {
       const c = need(w.campaigns, p.campaignId, 'campaign'), text = String(p.text ?? '').trim(); if (!text) no('Write the rule.');
@@ -209,6 +226,10 @@ export class Store {
       const saved = this.world().accounts.find(x => x.id === Number(id)); if (p.route && saved) this.run("UPDATE posts SET route=? WHERE account_id=? AND status='queued'", L.routeFor(saved, w.devices), id); // waiting posts follow the new choice
       return { id };
     },
+    'account.remove': (p, w) => {
+      const a = need(w.accounts, p.id, 'account'); if (w.posts.some(x => x.accountId === a.id)) no('That channel has posts here, so it stays with their history.');
+      this.run('DELETE FROM accounts WHERE id=?', a.id);
+    },
     /** The Content Rewards sign-in. `auto` is the user's own go-ahead, so only set it when they said so. */
     'whop.save': (p, w) => {
       const old = w.whop ?? { chromeName: null, chromeProfile: null, user: null, auto: false, linked: [], seenAt: null }, txt = (k: 'chromeName' | 'user') => p[k] === undefined ? old[k] : String(p[k] ?? '').trim() || null;
@@ -235,6 +256,26 @@ export class Store {
       }
       const after = this.world(); return { videos: p.videos.length, duplicates: after.clips.filter(c => L.isDuplicate(c, after)).map(c => c.title) };
     },
+    /** One channel's public list, read by the app itself every 15 minutes: {ref, name, videos} or {ref, error}. A failed try keeps the old numbers. */
+    'feed.save': (p, w, now) => {
+      if (!this.channels(now).some(c => c.ref === p.ref)) no('That channel isn\'t on the Channels screen.'); const at = toSql(now), hourAgo = toSql(now - L.HOUR);
+      this.run('INSERT INTO feeds(channel_ref) VALUES(?) ON CONFLICT DO NOTHING', p.ref);
+      if (p.error) return void this.run('UPDATE feeds SET error=? WHERE channel_ref=?', String(p.error), p.ref); if (!Array.isArray(p.videos)) no('Send the whole list of videos.');
+      this.run('UPDATE feeds SET name=?, read_at=?, error=NULL WHERE channel_ref=?', p.name || null, at, p.ref); this.run('DELETE FROM feed_videos WHERE channel_ref=?', p.ref);
+      for (const v of p.videos as L.FeedItem[]) {
+        this.run('INSERT OR REPLACE INTO feed_videos(video_id, channel_ref, title, short, published_at, views, likes) VALUES(?,?,?,?,?,?,?)', v.videoId, p.ref, v.title, v.short ? 1 : 0, toSql(v.publishedAt), v.views, v.likes);
+        const last = this.one('SELECT views, taken_at FROM feed_views WHERE video_id=? ORDER BY taken_at DESC LIMIT 1', v.videoId); if (!last || (last.views !== v.views && last.taken_at <= hourAgo)) this.run('INSERT INTO feed_views(video_id, views, taken_at) VALUES(?,?,?)', v.videoId, v.views, at);
+        const post = v.views ? w.posts.find(x => x.status === 'posted' && videoId(x.url) === v.videoId) : null, old = post && this.one("SELECT views, taken_at FROM view_snapshots WHERE post_id=? AND source='platform' ORDER BY taken_at DESC, id DESC LIMIT 1", post.id);
+        if (post && (!old || (old.views !== v.views && old.taken_at <= hourAgo))) this.run("INSERT INTO view_snapshots(post_id, source, views, taken_at) VALUES(?,'platform',?,?)", post.id, v.views, at); // the Numbers screen
+      }
+      const month = toSql(now - 30 * L.DAY); this.run('DELETE FROM feed_views WHERE taken_at < ? AND EXISTS (SELECT 1 FROM feed_views n WHERE n.video_id = feed_views.video_id AND n.taken_at > feed_views.taken_at AND n.taken_at < ?)', month, month);
+    },
+    /** A channel you only want to see the numbers of. Takes its id, or any link with the id in it, such as its page in YouTube Studio. */
+    'watch.add': (p, _w, now) => {
+      const ref = /(?:^|\/|=)(UC[\w-]{22})(?![\w-])/.exec(String(p.channel ?? '').trim())?.[1] ?? no('That has no channel id in it. Open the channel in YouTube Studio and copy that address.'); if (this.channels(now).some(c => c.ref === ref)) no('That channel is already here.');
+      this.run('INSERT INTO feeds(channel_ref, watched) VALUES(?,1) ON CONFLICT(channel_ref) DO UPDATE SET watched=1', ref); return { ref };
+    },
+    'watch.remove': p => { this.run('DELETE FROM feeds WHERE watched=1 AND channel_ref=?', String(p.ref)); },
     'times.save': p => {
       const t = [...new Set<string>((p.times ?? []).filter(Boolean))].sort(); if (!t.length || t.length > 6) no('Pick between one and six posting times.');
       if (t.some(x => !/^([01]\d|2[0-3]):[0-5]\d$/.test(x))) no('A time looks like 17:00.');
@@ -274,6 +315,11 @@ export class Store {
     },
     'clip.save': (p, w) => { const c = need(w.clips, p.id, 'clip'), fix = L.canFix(c, w); if (['approved', 'rejected'].includes(c.status) && !L.isDuplicate(c, w) && !fix) no('An approved clip can\'t be changed.'); const t = String(p.title ?? c.title).trim(); if (!t) no('Give the clip a title.'); const yt = String(p.postTitle ?? c.postTitle ?? '').trim(); if (yt.length > 100) no('A YouTube title can be 100 characters at most.'); this.run('UPDATE clips SET title=?, caption=?, post_title=? WHERE id=?', t, String(p.caption ?? c.caption), yt || null, c.id); this.recheck(c.id);
       if (fix) { const now = this.world(), bad = need(now.campaigns, c.campaignId, 'campaign').rules.find(r => need(now.clips, c.id, 'clip').checks[r.id] === 'fail'); if (bad) no(`That breaks a rule: ${bad.text}`); } },
+    'clip.paid': (p, w) => {
+      const c = need(w.clips, p.id, 'clip'); if (typeof p.on !== 'boolean') no('Say on or off.');
+      if (w.posts.some(x => x.clipId === c.id && !['queued', 'failed'].includes(x.status))) no('Posting has already started, so change this on the channel itself.');
+      this.run('UPDATE clips SET paid_partnership=? WHERE id=?', p.on ? 1 : 0, c.id);
+    },
     /** Gives every loose video in the campaign folder its own folder. Leaves ones still being saved. */
     'folder.tidy': (p, w, now) => {
       const c = need(w.campaigns, p.campaignId, 'campaign'), root = this.root(c.id) ?? no('Set the folder for this campaign first.'), undo: (() => void)[] = [], moved: string[] = [];
@@ -295,7 +341,7 @@ export class Store {
     'clip.check': (p, w) => {
       const c = need(w.clips, p.id, 'clip'), camp = need(w.campaigns, c.campaignId, 'campaign'); if (c.status !== 'review') no('Only clips in review are checked.');
       const rules = p.ruleId === 'rest' ? camp.rules.filter(r => !r.auto && c.checks[r.id] !== 'pass' && c.checks[r.id] !== 'fail') : [need(camp.rules, p.ruleId, 'rule')];
-      for (const r of rules) { if (r.auto) no('The app checks that rule itself. Change the caption or the video.'); this.setCheck(c.id, r.id, p.result, p.by === 'system' ? 'system' : 'you', p.note ?? null); }
+      for (const r of rules) { if (r.auto) no('The app checks that rule itself. Change the caption or the video.'); this.setCheck(c.id, r.id, p.result, p.by === 'system' ? 'system' : p.by === 'claude' ? 'claude' : 'you', p.note ?? null); }
     },
     'clip.approve': (p, w, now) => {
       const c = need(w.clips, p.id, 'clip'), why = L.approvalBlockers(c, need(w.campaigns, c.campaignId, 'campaign')); if (why.length) no(why.join(' '));
@@ -322,7 +368,7 @@ export class Store {
     'post.retry': (p, w) => { const x = need(w.posts, p.id, 'post'); if (!['failed', 'posting'].includes(x.status)) no('Only a failed or half-finished post can be tried again.'); this.run("UPDATE posts SET status='queued', fail_note=NULL, fail_part=NULL, due_at=NULL, route=COALESCE(?, route) WHERE id=?", p.route ?? null, x.id); },
     'post.cancel': (p, w) => { const x = need(w.posts, p.id, 'post'); if (!['queued', 'failed'].includes(x.status)) no('It may already be on the channel, so it can\'t be cancelled here.'); this.run('DELETE FROM posts WHERE id=?', x.id); },
     'post.submitted': (p, w, now) => { const x = need(w.posts, p.id, 'post'); if (x.status !== 'posted') no('Post it and save the link first.'); if (x.submittedAt) no('Already submitted.'); this.run("UPDATE posts SET submitted_at=?, review='pending', fail_note=NULL WHERE id=?", toSql(now), x.id); },
-    'post.review': (p, w) => { const x = need(w.posts, p.id, 'post'); if (!x.submittedAt) no('Submit the link first.'); if (!['pending', 'approved', 'rejected'].includes(p.review)) no('Pick in review, approved or rejected.'); this.run('UPDATE posts SET review=?, review_note=? WHERE id=?', p.review, p.note || null, x.id); },
+    'post.review': (p, w) => { const x = need(w.posts, p.id, 'post'); if (!x.submittedAt) no('Submit the link first.'); if (!['pending', 'approved', 'rejected', 'deleted'].includes(p.review)) no('Pick in review, deleted, approved or rejected.'); this.run('UPDATE posts SET review=?, review_note=? WHERE id=?', p.review, p.note || null, x.id); },
     'post.views': (p, w, now) => { const x = need(w.posts, p.id, 'post'), v = Number(p.views); if (p.views === '' || !Number.isInteger(v) || v < 0) no('Views must be a whole number.'); if (x.status !== 'posted') no('This post isn\'t live yet.'); this.run('INSERT INTO view_snapshots(post_id, source, views, taken_at) VALUES(?,?,?,?)', x.id, p.source, v, toSql(now)); },
     'post.payout': (p, w, now) => { const x = need(w.posts, p.id, 'post'), v = Number(p.netUsd); if (!(v > 0)) no('Enter what you were paid, after fees.'); this.run('INSERT INTO payouts(post_id, net_usd, paid_at) VALUES(?,?,?)', x.id, Math.round(v * 100) / 100, toSql(now)); },
     'payout.undo_last': p => { this.run('DELETE FROM payouts WHERE id = (SELECT MAX(id) FROM payouts WHERE post_id = ?)', p.id); },
@@ -335,6 +381,8 @@ function profileDir(v: unknown): string | null {
   if (dir && !/^(Default|Profile \d+)$/.test(dir)) no('That isn\'t a Profile Path. It ends in "Default" or "Profile" and a number.'); return dir;
 }
 function need<T extends { id: number }>(list: T[], id: any, what: string): T { const x = list.find(i => i.id === Number(id)); if (!x) throw new Refused(`That ${what} doesn't exist.`); return x; }
+/** The video in a YouTube link. */
+const videoId = (url: unknown) => /(?:shorts\/|live\/|[?&]v=|youtu\.be\/)([\w-]{11})(?![\w-])/.exec(String(url ?? ''))?.[1] ?? '';
 function postLink(link: unknown, platform: L.Platform): string {
   let u: URL; try { u = new URL(String(link).trim()); } catch { return no('Paste the full link, starting with https://'); }
   if (u.protocol !== 'https:' || !HOSTS[platform].some(h => u.hostname === h || u.hostname.endsWith('.' + h)) || u.pathname.length < 2) no(`That isn't a ${{ youtube: 'YouTube', tiktok: 'TikTok', instagram: 'Instagram' }[platform]} post link.`);

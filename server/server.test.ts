@@ -5,7 +5,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from './store.ts';
-import { DAY, HOUR, MIN, linkedOnWhop, nextRunStep, submitBlocker } from '../logic/logic.ts';
+import { parseFeed } from './feeds.ts';
+import { DAY, HOUR, MIN, channelSum, linkedOnWhop, nextRunStep, paidOn, submitBlocker, viewGap } from '../logic/logic.ts';
 
 function setup() {
   const dir = mkdtempSync(join(tmpdir(), 'clipops-')), s = new Store(':memory:', () => ({ seconds: 30 }));
@@ -161,4 +162,57 @@ test('a failed post can be fixed and given a new time', () => {
   assert.throws(() => s.act('post.failed', { id: post().id, part: 'nonsense' }), /valid/); assert.throws(() => s.act('clip.save', { id, caption: 'no tag' }), /breaks a rule/i); s.act('clip.save', { id, postTitle: 'Better' }); assert.equal(s.world().clips[0].caption, 'Test\n#DEMO');
   assert.throws(() => s.act('post.schedule', { id: post().id }), /Pick a time/); s.act('post.schedule', { id: post().id, at: now + 2 * HOUR }); assert.deepEqual([post().status, post().failNote, post().failPart], ['queued', null, null]);
   s.act('post.live', { id: post().id, url: 'https://youtube.com/shorts/abc' }); s.act('post.submit_failed', { id: post().id, note: 'Not linked' }); assert.equal(post().failNote, 'Not linked'); s.act('post.submitted', { id: post().id }); assert.equal(post().failNote, null); assert.ok(tt);
+});
+
+test('a channel can be removed until it has posts', () => {
+  const { s, c, yt, tt } = setup(), id = s.act('clip.file', { campaignId: c, file: 'DEMO 07 - Test.mp4' }).id; s.act('rules.confirm', { campaignId: c }); s.act('clip.check', { id, ruleId: 'rest', result: 'pass' });
+  s.act('clip.approve', { id, accountIds: [yt] }); s.act('account.remove', { id: tt }); assert.deepEqual(s.world().accounts.map(a => a.id), [yt]);
+  assert.throws(() => s.act('account.remove', { id: yt }), /has posts/);
+});
+test('paid partnership follows the rules until you choose, and stays put once posting starts', () => {
+  const { s, c, yt } = setup(), id = s.act('clip.file', { campaignId: c, file: 'DEMO 07 - Test.mp4' }).id, on = () => { const w = s.world(); return paidOn(w.clips[0], w.campaigns[0]); };
+  assert.equal(on(), false); s.act('rule.save', { campaignId: c, kind: 'must_not', text: 'Paid promotion or ads' }); assert.equal(on(), false, 'a ban on ads is not a request');
+  s.act('rule.save', { campaignId: c, kind: 'must', text: 'Paid partnership is turned on when uploading' }); assert.equal(on(), true);
+  s.act('clip.paid', { id, on: false }); assert.equal(on(), false); assert.throws(() => s.act('clip.paid', { id }), /on or off/);
+  s.act('rules.confirm', { campaignId: c }); s.act('clip.check', { id, ruleId: 'rest', result: 'pass' }); s.act('clip.approve', { id, accountIds: [yt] }); s.act('clip.paid', { id, on: true }); assert.equal(on(), true, 'an approved clip can still change');
+  s.act('post.start', { id: s.world().posts[0].id }); assert.throws(() => s.act('clip.paid', { id, on: false }), /already started/);
+});
+const REF = 'UC' + 'a'.repeat(22), item = (videoId: string, views: number, publishedAt: number) => ({ videoId, title: videoId, short: true, publishedAt, views, likes: 1 });
+test('a channel\'s public list is read, and anything else is refused', () => {
+  const entry = (id: string, rest = '') => `<entry><yt:videoId>${id}</yt:videoId><title>Speed&#39;s rules &amp; 👀 &lt;b&gt;</title><link rel="alternate" href="https://www.youtube.com/shorts/${id}"/><published>2026-12-04T20:52:45+00:00</published><media:group><media:title>other</media:title><media:community>${rest}</media:community></media:group></entry>`;
+  const xml = `<?xml version="1.0"?><feed xmlns="x"><title>Flox</title><published>2026-07-17T05:49:50+00:00</published>${entry('1cltGWy46DA', '<media:starRating count="15" average="5.00"/><media:statistics views="1026"/>')}${entry('kHQN8Bx3j9E')}</feed>\n`, f = parseFeed(xml);
+  assert.deepEqual([f.name, f.videos[0]], ['Flox', { videoId: '1cltGWy46DA', title: 'Speed\'s rules & 👀 <b>', short: true, publishedAt: Date.UTC(2026, 11, 4, 20, 52, 45), views: 1026, likes: 15 }]);
+  assert.deepEqual([f.videos[1].views, f.videos[1].likes], [0, null], 'a brand-new video has no counts yet');
+  assert.throws(() => parseFeed('<html>Before you continue</html>'), /isn't a list/); assert.throws(() => parseFeed(xml.slice(0, 600)), /isn't a list/); assert.throws(() => parseFeed(xml.replace('1cltGWy46DA</yt', 'x</yt')), /changed/);
+});
+test('the app keeps channel numbers by itself, and what they gained in a day', () => {
+  const { s, yt } = setup(), t0 = Date.now() - 3 * DAY, save = (videos: object[], at: number, o = {}) => s.act('feed.save', { ref: REF, name: 'Flox', videos, ...o }, [], at), ch = (at: number) => s.channels(at)[0];
+  assert.throws(() => save([], t0), /isn't on the Channels/); s.act('account.save', { id: yt, channelRef: REF }); assert.deepEqual([ch(t0).name, ch(t0).readAt, ch(t0).videos], ['@y', null, []]);
+  const old = t0 - 9 * DAY, gained = (at: number) => ch(at).videos.map(v => v.gained);
+  save([item('newnewnewne', 5, t0 - HOUR), item('oldoldoldol', 100, old)], t0); assert.deepEqual([ch(t0).name, gained(t0)], ['Flox', [5, null]], 'an old video has no gain until it was watched for a day');
+  save([item('newnewnewne', 50, t0 - HOUR), item('oldoldoldol', 130, old)], t0 + 15 * MIN); save([item('newnewnewne', 90, t0 - HOUR), item('oldoldoldol', 160, old)], t0 + 25 * HOUR);
+  assert.deepEqual(gained(t0 + 25 * HOUR), [85, 60]); assert.equal(s.all('SELECT * FROM feed_views').length, 4, 'one count an hour at most');
+  const sum = channelSum(ch(t0 + 25 * HOUR).videos, t0 + 25 * HOUR); assert.deepEqual([sum.views, sum.gained, sum.partial, sum.week, sum.average], [250, 145, false, 1, 125]);
+  s.act('feed.save', { ref: REF, error: 'YouTube couldn\'t be reached.' }, [], t0 + 26 * HOUR); assert.deepEqual([ch(t0 + 26 * HOUR).videos.length, ch(t0 + 26 * HOUR).error], [2, 'YouTube couldn\'t be reached.'], 'a failed try keeps the old numbers');
+  save([item('newnewnewne', 95, t0 - HOUR)], t0 + 27 * HOUR); assert.deepEqual([ch(t0 + 27 * HOUR).videos.length, ch(t0 + 27 * HOUR).error], [1, null]); assert.equal(s.world().videos!.length, 0, 'it never says what Claude saw on the channel');
+  // a channel you only watch can't be posted to
+  const W = 'UC' + 'b'.repeat(22); assert.throws(() => s.act('watch.add', { channel: 'https://www.youtube.com/@name' }), /no channel id/); assert.throws(() => s.act('watch.add', { channel: REF }), /already here/);
+  s.act('watch.add', { channel: `https://studio.youtube.com/channel/${W}/videos/short` }); assert.deepEqual([s.channels().map(c => c.accountId), s.world().accounts.length], [[yt, null], 2]);
+  s.act('feed.save', { ref: W, name: 'Main', videos: [item('mainmainmai', 1, t0)] }); s.act('watch.remove', { ref: REF }); s.act('watch.remove', { ref: W }); assert.deepEqual([s.channels().map(c => c.ref), s.channels()[0].videos.length], [[REF], 1]);
+});
+test('a post\'s views follow its channel, and their count is held against ours from that moment', () => {
+  const { s, c, yt } = setup(); s.act('account.save', { id: yt, channelRef: REF }); s.act('rules.confirm', { campaignId: c });
+  const id = s.act('clip.file', { campaignId: c, file: 'DEMO 07 - Test.mp4' }).id; s.act('clip.check', { id, ruleId: 'rest', result: 'pass' }); s.act('clip.approve', { id, accountIds: [yt] });
+  const p = () => s.world().posts[0], t = Date.now() - 2 * DAY, feed = (views: number, at: number) => s.act('feed.save', { ref: REF, name: 'F', videos: [item('abcdefghijk', views, t)] }, [], at); s.act('post.live', { id: p().id, url: 'https://www.youtube.com/shorts/abcdefghijk' });
+  feed(0, t); assert.deepEqual([p().platformViews, s.snapshots().length], [0, 0]); feed(1000, t + HOUR); feed(1010, t + HOUR + 15 * MIN); assert.deepEqual([p().platformViews, s.all('SELECT * FROM view_snapshots').length], [1010, 1]);
+  s.act('post.views', { id: p().id, source: 'content_rewards', views: 980 }, [], t + 90 * MIN); feed(9000, t + DAY + HOUR);
+  assert.deepEqual([p().platformViews, p().platformThen, viewGap(p())!.state], [9000, 1000, 'ok'], 'ours kept growing after theirs was written down'); assert.deepEqual(s.snapshots().map(x => x.views), [1000, 9000]);
+});
+test('Claude checks the rules while making, and the budget is saved as read', () => {
+  const { s, c } = setup(), id = s.act('clip.file', { campaignId: c, file: 'DEMO 07 - Test.mp4' }).id, clip = () => s.world().clips[0];
+  s.act('clip.check', { id, ruleId: 'rest', result: 'pass', by: 'claude' });
+  assert.deepEqual(Object.values(clip().checkedBy!).sort(), ['claude', 'system'], 'the app keeps its own check, Claude does the rest');
+  assert.throws(() => s.act('campaign.budget', { id: c, used: 'lots', total: 10000 }), /two numbers/); assert.throws(() => s.act('campaign.budget', { id: c, used: 12000, total: 10000 }), /More is used/);
+  s.act('campaign.budget', { id: c, used: 800, total: 10000 }, [], 1000); const camp = s.world().campaigns[0];
+  assert.deepEqual([camp.budgetUsedUsd, camp.budgetUsd, camp.budgetAt], [800, 10000, 1000]);
 });

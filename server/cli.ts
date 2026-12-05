@@ -13,6 +13,7 @@ else if (cmd === 'files' && a) show(await call('files/' + Number(a)));
 else if (cmd === 'next' && a) show(await call('next/' + Number(a) + (b === 'timed' ? '?timed' : '')));
 else if (cmd === 'upload' && a) show(await call('upload/' + Number(a)));
 else if (cmd === 'due') show(await call('due'));
+else if (cmd === 'views') { await call('refresh', {}); show((await call('state')).channels.map((c: any) => ({ name: c.name, readAt: c.readAt, error: c.error, videos: c.videos.length }))); } // reads YouTube's public views once
 else if (cmd === 'wait') { // costs nothing while it waits: it only asks the app on this Mac
   const end = Date.now() + Math.min(Number(a) || 110, 115) * 60000; let d = await call('due'); // a short restart of the app doesn't end the wait
   while (!d.clips.length && Date.now() < end) { await new Promise(r => setTimeout(r, 20000)); d = await call('due', undefined, 36); }
@@ -27,11 +28,12 @@ else if (cmd === 'unsubmitted') { // ends when a live link still has to be submi
   }
 }
 else if (cmd === 'do' && a) show((await call('act', { action: a, data: { chat: process.env.CLAUDE_CODE_HOST_SESSION_ID, ...JSON.parse(b ?? '{}') } })).result);
-else console.log(`npm run -s cli -- state [campaigns|accounts|clips|posts]
+else console.log(`npm run -s cli -- state [campaigns|accounts|clips|posts|channels]
 npm run -s cli -- files <campaign id>          finished videos not added yet
 npm run -s cli -- next <clip id>               the next posting step, with file, caption and account
 npm run -s cli -- upload <clip id>             a copy under 10 MB for Chrome (takes about a minute)
 npm run -s cli -- due                          clips whose time has come, for a scheduled run
+npm run -s cli -- views                        reads YouTube's public views once (only in a posting batch, or when the user asks)
 npm run -s cli -- wait <minutes>               the same, but waits until one is due
 npm run -s cli -- unsubmitted <minutes> [post ids to leave out]   waits until a live link still has to be submitted
 npm run -s cli -- next <clip id> timed         the same step, but only for posts with a time

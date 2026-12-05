@@ -5,6 +5,7 @@ import { copyFileSync, createReadStream, existsSync, mkdirSync, readdirSync, ren
 import { basename, extname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { Store, Refused, chatId } from './store.ts';
+import { readFeed } from './feeds.ts';
 import * as L from '../logic/logic.ts';
 
 const ROOT = resolve(import.meta.dirname, '..'), DATA = resolve(ROOT, process.env.CLIPOPS_DATA ?? 'data'), PORT = Number(process.env.CLIPOPS_PORT ?? 4180);
@@ -37,6 +38,18 @@ let checking = Promise.resolve(); const awake = () => { checking = checking.then
 function records() { try { store.intake(); store.records(); } catch (e) { console.error('The campaign folder could not be updated.', e); } try { ping(); } catch (e) { console.error('The notification could not be sent.', e); } awake(); }
 store.backup(); records(); setInterval(() => store.backup(), L.HOUR).unref(); setInterval(records, L.MIN).unref();
 
+/** Reads the public view counts from YouTube, one channel after the other. Only when asked (the Channels screen's button, or `cli views` once per posting batch): the user turned the automatic reading off on 2026-12-05. */
+const tried = new Map<string, { at: number; ok: boolean }>(); let reading: Promise<void> | null = null;
+function readFeeds(fresh = 15 * L.MIN) {
+  return reading ??= (async () => {
+    for (const { ref, readAt, error } of store.channels()) {
+      const last = tried.get(ref); if (last && (readAt || error) && Date.now() - last.at < (last.ok ? fresh : Math.min(fresh, 5 * L.MIN))) continue;
+      const got = await readFeed(ref); tried.set(ref, { at: Date.now(), ok: !got.error });
+      try { store.act('feed.save', got); } catch (e) { if (!(e instanceof Refused)) console.error('The view counts could not be saved.', e); } // refused = removed while it was being read
+    }
+  })().finally(() => { reading = null; });
+}
+
 let cache: { at: number; v: any } | null = null;
 async function machine() {
   if (cache && Date.now() - cache.at < 4000) return cache.v;
@@ -44,14 +57,14 @@ async function machine() {
   const d = statfsSync(ROOT), devices: L.Device[] = [{ id: 1, kind: 'iphone', name: 'iPhone', ready: iphone }, { id: 2, kind: 'ipad', name: 'iPad', ready: true }, { id: 3, kind: 'mac_chrome', name: 'Chrome on this Mac', ready: chrome }];
   const v = { devices, mac: { onBattery: batt, freeGb: Math.floor(d.bavail * d.bsize / 1e9), rendering } }; cache = { at: Date.now(), v }; return v;
 }
-async function state() { const m = await machine(); return { world: store.world(m.devices), snapshots: store.snapshots(), mac: m.mac, box: store.setting('box'), times: store.times(), runs: store.setting('runs'), awake: store.setting('awake')?.until ?? null }; }
+async function state() { const m = await machine(); return { world: store.world(m.devices), snapshots: store.snapshots(), channels: store.channels(), mac: m.mac, box: store.setting('box'), times: store.times(), runs: store.setting('runs'), awake: store.setting('awake')?.until ?? null }; }
 
 /** What Claude needs to carry out the next step for a clip. */
 async function next(clipId: number, timed = false) {
   const w = store.world((await machine()).devices), s = w.clips.some(c => c.id === clipId) ? L.nextRunStep(w, clipId, Date.now(), timed) : null; if (!s) return { do: 'nothing', why: 'Nothing is ready for Claude on this clip. A post with a time waits for it.' };
   const clip = w.clips.find(c => c.id === clipId)!, camp = w.campaigns.find(c => c.id === clip.campaignId)!, a = w.accounts.find(x => x.id === s.post.accountId)!;
   const row = store.one('SELECT c.file_path, a.connection_ref FROM clips c, accounts a WHERE c.id=? AND a.id=?', clipId, a.id)!;
-  return { do: s.do, postId: s.post.id, route: s.post.route, url: s.post.url, title: clip.title, postTitle: L.postTitle(clip), copyOnChannel: L.copiesOn(clip, a.id, w)[0] ?? null, dueAt: s.post.dueAt ? new Date(s.post.dueAt).toString() : null, caption: clip.caption, file: row.file_path, campaign: camp.name, campaignUrl: camp.sourceUrl, account: { platform: a.platform, handle: a.handle, chromeName: a.chromeName, chromeProfile: a.chromeProfile, channelRef: a.channelRef, connectionRef: row.connection_ref }, minutesLeft: L.submitWindow(s.post, camp, Date.now())?.minutesLeft, ...(s.do === 'submit' ? { whop: { ...w.whop, linked: L.linkedOnWhop(a, w), blocker: L.submitBlocker(a, camp, w) } } : {}) };
+  return { do: s.do, postId: s.post.id, route: s.post.route, url: s.post.url, title: clip.title, postTitle: L.postTitle(clip), copyOnChannel: L.copiesOn(clip, a.id, w)[0] ?? null, dueAt: s.post.dueAt ? new Date(s.post.dueAt).toString() : null, caption: clip.caption, paidPartnership: L.paidOn(clip, camp), file: row.file_path, campaign: camp.name, campaignUrl: camp.sourceUrl, account: { platform: a.platform, handle: a.handle, chromeName: a.chromeName, chromeProfile: a.chromeProfile, channelRef: a.channelRef, connectionRef: row.connection_ref }, minutesLeft: L.submitWindow(s.post, camp, Date.now())?.minutesLeft, ...(s.do === 'submit' ? { whop: { ...w.whop, linked: L.linkedOnWhop(a, w), blocker: L.submitBlocker(a, camp, w) } } : {}) };
 }
 /** For Claude's scheduled runs: only what you approved and gave a time that has come. */
 async function due() {
@@ -68,7 +81,7 @@ async function smallCopy(clipId: number): Promise<string> {
   if (src.size < 9.5e6) { copyFileSync(r.file_path, out); utimesSync(out, new Date(), new Date()); return out; }
   if (!r.seconds) throw new Refused('The length of this video isn\'t known, so it can\'t be made smaller.');
   const kbps = Math.floor(9.2e6 * 8 / r.seconds / 1000) - 165; if (kbps < 500) throw new Refused('This video is too long to fit under 10 MB and still look good. Post it yourself.');
-  const pass = (n: number, rest: string[]) => run('nice', ['ffmpeg', '-v', 'error', '-y', '-i', r.file_path, '-c:v', 'libx265', '-preset', 'medium', '-b:v', `${kbps}k`, ...(kbps < 1100 ? ['-vf', 'scale=720:-2'] : []), '-pix_fmt', 'yuv420p', '-x265-params', `pass=${n}:stats=pass.log:log-level=error:pools=4`, ...rest], { cwd: dir, timeout: 600000 });
+  const pass = (n: number, rest: string[]) => run('nice', ['ffmpeg', '-v', 'error', '-y', '-i', r.file_path, '-c:v', 'libx265', '-preset', 'medium', '-b:v', `${kbps}k`, ...(kbps < 1100 ? ['-vf', 'scale=720:-2'] : []), '-pix_fmt', 'yuv420p', '-x265-params', `pass=${n}:stats=pass.log:log-level=error:pools=2`, ...rest], { cwd: dir, timeout: 600000 });
   await pass(1, ['-an', '-f', 'null', '/dev/null']); await pass(2, ['-tag:v', 'hvc1', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', tmp]);
   for (const f of readdirSync(dir)) if (f.startsWith('pass.log')) rmSync(join(dir, f));
   if (statSync(tmp).size >= 10e6) throw new Refused('The smaller copy is still over 10 MB.'); renameSync(tmp, out); return out;
@@ -85,7 +98,7 @@ async function open(what: string, id: number) {
   }
   if (what === 'whop') { // the campaign's page, or the place to link channels, in the Content Rewards window
     const w = store.setting('whop'), url = id ? store.one('SELECT source_url FROM campaigns WHERE id=?', id)?.source_url : 'https://contentrewards.com/c/settings'; if (!url) throw new Refused('Add the campaign\'s link first.');
-    if (!w?.chromeProfile) throw new Refused('Set the Chrome profile for Content Rewards on the Accounts screen first.'); return void await run('open', ['-na', 'Google Chrome', '--args', `--profile-directory=${w.chromeProfile}`, url]);
+    if (!w?.chromeProfile) throw new Refused('Set the Chrome profile for Content Rewards in Settings first.'); return void await run('open', ['-na', 'Google Chrome', '--args', `--profile-directory=${w.chromeProfile}`, url]);
   }
   throw new Refused('Can\'t open that.');
 }
@@ -111,7 +124,7 @@ createServer(async (req, res) => {
     if (a === 'api' && req.method === 'POST') {
       if (!/^application\/json/.test(req.headers['content-type'] ?? '')) return json(res, 415, { error: 'Bad request.' });
       const p = await body(req);
-      const result = b === 'open' ? (await open(String(p.what), Number(p.id)), {}) : b === 'act' ? store.act(String(p.action), p.data ?? {}, (await machine()).devices) : null; if (b === 'act') records();
+      const result = b === 'open' ? (await open(String(p.what), Number(p.id)), {}) : b === 'refresh' ? (await readFeeds(L.MIN), {}) : b === 'act' ? store.act(String(p.action), p.data ?? {}, (await machine()).devices) : null; if (b === 'act') records();
       return result ? json(res, 200, { result, state: await state() }) : json(res, 404, { error: 'Not found.' });
     }
     if (req.method !== 'GET') return json(res, 405, { error: 'Not allowed.' });

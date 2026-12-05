@@ -57,7 +57,7 @@ interface Out { platform: string; handle: string; at: number | null; title: stri
 /** Everywhere a video is public: what the app posted, then copies it only found on a channel. */
 export function history(clip: L.Clip, w: L.World): Out[] {
   const posts = w.posts.filter(p => p.clipId === clip.id && p.status === 'posted');
-  return [...posts.map(p => { const a = w.accounts.find(x => x.id === p.accountId)!; return { platform: NAME[a.platform], handle: a.handle, at: p.postedAt, title: a.platform === 'youtube' ? L.postTitle(clip) : '', url: p.url ?? '', submitted: p.submittedAt ? when(p.submittedAt) : 'Not yet', review: { not_submitted: '', pending: 'In review', approved: 'Approved', rejected: 'Rejected' }[p.review], views: views(p.platformViews) }; }),
+  return [...posts.map(p => { const a = w.accounts.find(x => x.id === p.accountId)!; return { platform: NAME[a.platform], handle: a.handle, at: p.postedAt, title: a.platform === 'youtube' ? L.postTitle(clip) : '', url: p.url ?? '', submitted: p.submittedAt ? when(p.submittedAt) : 'Not yet', review: { not_submitted: '', pending: 'In review', approved: 'Approved', rejected: 'Rejected', deleted: 'Deleted' }[p.review], views: views(p.platformViews) }; }),
     ...w.accounts.filter(a => !posts.some(p => p.accountId === a.id)).flatMap(a => L.copiesOn(clip, a.id, w).filter(v => v.privacy !== 'private' && v.privacy !== 'scheduled').map(v => ({ platform: NAME[a.platform], handle: a.handle, at: v.publishedAt, title: v.title, url: `https://www.youtube.com/shorts/${v.videoId}`, submitted: 'Not recorded', review: '', views: views(v.views) })))];
 }
 

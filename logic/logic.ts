@@ -12,7 +12,7 @@ export interface Campaign {
   submitWithinMin: number; status: 'draft' | 'active' | 'paused' | 'ended'; rules: Rule[];
   sourceUrl?: string | null; briefText?: string | null; folder?: string | null; captionTemplate?: string | null;
   multiChannel?: boolean;   // false = one clip may go to one channel only
-  budgetUsd?: number | null; budgetUsedUsd?: number | null; budgetAt?: number | null;   // as Content Rewards shows it, read every 2 hours
+  budgetUsd?: number | null; budgetUsedUsd?: number | null; budgetAt?: number | null;   // as Content Rewards shows it, read by a posting run when it's over 3 hours old
 }
 export interface Account { id: number; platform: Platform; handle: string; connected: boolean; campaignIds: number[]; route?: Route | null; channelRef?: string | null; chromeName?: string | null; chromeProfile?: string | null }
 /** A video that is really on a channel, as last seen. */
@@ -162,6 +162,80 @@ export function slotAt(now: number, daysAhead: number, time: string): number {
   const d = new Date(now), [h, m] = time.split(':').map(Number); return new Date(d.getFullYear(), d.getMonth(), d.getDate() + daysAhead, h, m).getTime();
 }
 
+// ---------- Night: a fixed posting grid ----------
+
+/**
+ * Every channel in `accountIds` gets `perChannel` slots a night, `gapMin` apart, from `start` on this Mac's clock.
+ * The channels follow each other `staggerMin` apart, in this order, so only one upload runs at a time.
+ * A clip approved for "the next night slot" takes the earliest free one, on a channel that doesn't have it yet.
+ */
+export interface Night { on: boolean; start: string; perChannel: number; gapMin: number; staggerMin: number; accountIds: number[] }
+export interface Slot { accountId: number; at: number; round: number }
+export const NIGHT: Night = { on: false, start: '18:00', perChannel: 2, gapMin: 180, staggerMin: 10, accountIds: [] };
+const NIGHT_LEAD = 15 * MIN;   // a slot closer than this is skipped, so Claude's run has time to get ready
+
+/** Why this plan can't be saved, or null. */
+export function nightProblem(n: Night): string | null {
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(n.start)) return 'The first slot looks like 18:00.';
+  if (!Number.isInteger(n.perChannel) || n.perChannel < 1 || n.perChannel > 8) return 'Pick 1 to 8 slots per channel.';
+  if (!Number.isInteger(n.gapMin) || n.gapMin < 30 || n.perChannel * n.gapMin > 24 * 60) return 'Slots must be at least 30 minutes apart, and a night must fit in 24 hours.';
+  if (!Number.isInteger(n.staggerMin) || n.staggerMin < 5 || n.staggerMin > 60) return 'Channels must be 5 to 60 minutes apart.';
+  if (n.accountIds.length * n.staggerMin > n.gapMin) return `${n.accountIds.length} channels ${n.staggerMin} minutes apart don't fit in ${n.gapMin} minutes. Space the slots out more, or the channels less.`;
+  if (n.on && !n.accountIds.length) return 'Pick at least one channel.';
+  return null;
+}
+/** The slots of the night that starts on the day of `day`, in time order. */
+export function nightSlots(n: Night, day: number): Slot[] {
+  const first = slotAt(day, 0, n.start), out: Slot[] = [];
+  for (let round = 0; round < n.perChannel; round++) n.accountIds.forEach((accountId, i) => out.push({ accountId, round, at: first + (round * n.gapMin + i * n.staggerMin) * MIN }));
+  return out.sort((a, b) => a.at - b.at);
+}
+/** The start of the day whose night is on now, or comes next: the first one whose last slot isn't an hour past yet. A night from 00:00 that's over is followed by tomorrow's. */
+export function tonight(n: Night, now: number): number {
+  for (const d of [-1, 0, 1]) { const day = slotAt(now, d, '00:00'), last = nightSlots(n, day).at(-1); if (!last || now < last.at + LIMITS.lateMin * MIN) return day; }
+  return slotAt(now, 1, '00:00');
+}
+/** The post sitting in a slot: on that channel, with its time closer than half the gap and at most 30 minutes away. */
+export function inSlot<T extends Pick<Post, 'accountId' | 'dueAt'>>(s: Slot, n: Night, posts: T[]): T | null {
+  const near = Math.min(n.gapMin / 2, 30) * MIN;
+  return posts.filter(p => p.accountId === s.accountId && p.dueAt != null && Math.abs(p.dueAt - s.at) < near).sort((a, b) => Math.abs(a.dueAt! - s.at) - Math.abs(b.dueAt! - s.at))[0] ?? null;
+}
+/** The free slots still ahead, earliest first, over the next `nights`. */
+export function freeNightSlots(n: Night, w: World, now: number, nights = 14, taken: Pick<Post, 'accountId' | 'dueAt'>[] = w.posts): Slot[] {
+  const out: Slot[] = [], d0 = tonight(n, now);
+  for (let d = 0; d < nights; d++) for (const s of nightSlots(n, slotAt(d0, d, '00:00'))) if (s.at > now + NIGHT_LEAD && !inSlot(s, n, taken)) out.push(s);
+  return out;
+}
+/** Night channels that can still take this clip: linked to its campaign, without it, and not at a limit. */
+const nightTargets = (clip: Clip, w: World, n: Night, now: number) => targetsFor(clip, w).filter(a => n.accountIds.includes(a.id) && !postBlocker(a, w, now) && routeFor(a, w.devices) !== 'manual');
+
+export interface Placement { clipId: number; postId: number | null; accountId: number; at: number }
+/**
+ * Where approved clips go, oldest first. A post that has a channel but no time gets that channel's earliest free slot.
+ * A clip with no channel yet goes to whichever night channel is free first. With `clipIds`, only those clips.
+ * Nothing is placed while the plan is off.
+ */
+export function fillNight(w: World, n: Night, now: number, clipIds?: number[], nights = 14): Placement[] {
+  if (!n.on) return [];
+  const taken: Pick<Post, 'accountId' | 'dueAt'>[] = [...w.posts], out: Placement[] = [];
+  const put = (clipId: number, postId: number | null, accountIds: number[]) => {
+    const s = freeNightSlots(n, w, now, nights, taken).find(x => accountIds.includes(x.accountId)); if (!s) return;
+    taken.push({ accountId: s.accountId, dueAt: s.at }); out.push({ clipId, postId, accountId: s.accountId, at: s.at });
+  };
+  for (const c of w.clips.filter(c => c.status === 'approved' && (!clipIds || clipIds.includes(c.id))).sort((a, b) => a.id - b.id)) {
+    const posts = w.posts.filter(p => p.clipId === c.id);
+    if (!posts.length) { put(c.id, null, nightTargets(c, w, n, now).map(a => a.id)); continue; }
+    for (const p of posts) if (p.status === 'queued' && p.dueAt == null && p.route !== 'manual' && n.accountIds.includes(p.accountId) && !liveCopy(c, p.accountId, w)) put(c.id, p.id, [p.accountId]);
+  }
+  return out;
+}
+/** Where a clip would go if you approved it for the next night slot, or why it can't. */
+export function nightPick(clip: Clip, w: World, n: Night, now: number): { accountId: number; at: number } | { why: string } {
+  if (!n.on || !n.accountIds.length) return { why: 'Night slots are off. Turn them on on the Night screen.' };
+  const to = nightTargets(clip, w, n, now); if (!to.length) return { why: 'None of the night channels can take this clip.' };
+  const s = freeNightSlots(n, w, now).find(x => to.some(a => a.id === x.accountId)); return s ? { accountId: s.accountId, at: s.at } : { why: 'Every night slot in the next 14 nights is taken.' };
+}
+
 /** How long the Mac has to stay awake: until Claude's last post in the next 24 hours, plus time to be late and to submit, and until every live link is submitted or too late. null = nothing to wait for. */
 export function awakeUntil(w: World, now: number): number | null {
   const at = w.posts.filter(p => (p.status === 'queued' || p.status === 'posting') && p.route !== 'manual' && p.dueAt != null && p.dueAt < now + DAY && now < p.dueAt + (LIMITS.lateMin + 30) * MIN && !(p.status === 'queued' && liveCopy(w.clips.find(c => c.id === p.clipId)!, p.accountId, w))).map(p => p.dueAt!);
@@ -268,6 +342,30 @@ export function submitAlarm(p: Post, w: World, now: number): { call: number; min
   const win = openWindow(p, w, now); if (!win) return null;
   const camp = w.campaigns.find(c => c.id === w.clips.find(x => x.id === p.clipId)!.campaignId)!, late = now - p.postedAt! - (submitBlocker(w.accounts.find(a => a.id === p.accountId)!, camp, w) ? 0 : LIMITS.alarmMin * MIN);
   return late < 0 ? null : { call: Math.floor(late / (LIMITS.alarmEveryMin * MIN)), minutesLeft: win.minutesLeft };
+}
+
+// ---------- The watchdog: starts a Claude run when there is posting to do ----------
+
+/** One thing a Claude run has to do, and from when. `key` changes when the post moves on, so a new state is a new try. */
+export interface Wake { postId: number; clipId: number; at: number; key: string; why: string }
+export const WATCH = {
+  maxRunMin: 100,   // a run still going after this is stopped
+  restMin: 2,       // between one run ending and the next starting
+  tries: 2,         // runs for the same thing before the watchdog gives up and tells you
+};
+/** Everything a Claude run should do, earliest first. Wake times come from the posts themselves, so moving or approving a post moves the next wake at once. */
+export function wakes(w: World, now: number): Wake[] {
+  const out: Wake[] = [], clip = (p: Post) => w.clips.find(c => c.id === p.clipId)!, name = (p: Post) => clip(p).title.split(' - ')[0];
+  for (const p of w.posts) {
+    if (p.route === 'manual') continue;
+    if (p.status === 'queued' && p.dueAt != null && timing(p, now) !== 'late' && !liveCopy(clip(p), p.accountId, w))
+      out.push({ postId: p.id, clipId: p.clipId, at: p.dueAt - LIMITS.prepMin * MIN, key: `${p.id}:post:${p.dueAt}`, why: `Post ${name(p)} at ${new Date(p.dueAt).toTimeString().slice(0, 5)}` });
+    else if (p.status === 'posting' && p.dueAt != null && now < p.dueAt + LIMITS.lateMin * MIN) // started, never confirmed: a run looks at the channel
+      out.push({ postId: p.id, clipId: p.clipId, at: p.dueAt + LIMITS.prepMin * MIN, key: `${p.id}:check:${p.dueAt}`, why: `Check ${name(p)} on its channel` });
+    else if (p.url && !p.failNote && openWindow(p, w, now)) // live, not submitted, and no run has said it can't
+      out.push({ postId: p.id, clipId: p.clipId, at: p.postedAt! + LIMITS.takeOverMin * MIN, key: `${p.id}:submit`, why: `Submit ${name(p)}` });
+  }
+  return out.sort((a, b) => a.at - b.at);
 }
 
 // ---------- Money ----------

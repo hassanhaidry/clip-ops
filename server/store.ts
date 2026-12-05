@@ -98,6 +98,8 @@ export class Store {
 
   /** Posting times on this Mac's clock, and the times Claude's scheduled runs were last set to. */
   times(): string[] { return this.setting('times') ?? ['12:00', '17:00', '22:00']; }
+  /** The night slot plan. Channels that were removed drop out of it. */
+  night(): L.Night { const n = { ...L.NIGHT, ...this.setting('night') }, ids = new Set(this.all('SELECT id FROM accounts WHERE active = 1').map(r => r.id)); return { ...n, accountIds: n.accountIds.filter((id: number) => ids.has(id)) }; }
 
   /** The campaign's folder on this Mac, or null if it isn't set or isn't there. */
   private root(campaignId: number) { const f = this.one('SELECT folder FROM campaigns WHERE id = ?', campaignId)?.folder; return f && existsSync(home(f)) ? realpathSync(home(f)) : null; }
@@ -283,6 +285,7 @@ export class Store {
     },
     /** Claude saves this after setting its scheduled runs, so the Calendar can say whether they match. */
     'runs.set': p => { this.save('runs', p.times ?? []); },
+    'watch.save': p => { if (typeof p.on !== 'boolean') no('Say on or off.'); this.save('watch', { on: p.on }); }, // the watchdog that starts Claude's posting runs
     'clip.idea': (p, w) => { const c = need(w.campaigns, p.campaignId, 'campaign'), t = String(p.title ?? '').trim(); if (!t) no('Give the clip a title.'); return { id: this.run('INSERT INTO clips(campaign_id, title, caption) VALUES(?,?,?)', c.id, t, caption(c, t)) }; },
     /** Claude calls this when it starts making a clip, so it shows up in Making with the chat it's in. Starting the same number again keeps one clip. */
     'clip.start': (p, w, now) => {
@@ -343,9 +346,24 @@ export class Store {
       const rules = p.ruleId === 'rest' ? camp.rules.filter(r => !r.auto && c.checks[r.id] !== 'pass' && c.checks[r.id] !== 'fail') : [need(camp.rules, p.ruleId, 'rule')];
       for (const r of rules) { if (r.auto) no('The app checks that rule itself. Change the caption or the video.'); this.setCheck(c.id, r.id, p.result, p.by === 'system' ? 'system' : p.by === 'claude' ? 'claude' : 'you', p.note ?? null); }
     },
+    /** {id, accountIds, at} for the channels and time you picked, or {id, night: true} for the next free night slot: the app picks the channel and the time. */
     'clip.approve': (p, w, now) => {
       const c = need(w.clips, p.id, 'clip'), why = L.approvalBlockers(c, need(w.campaigns, c.campaignId, 'campaign')); if (why.length) no(why.join(' '));
-      const out = this.queue(c, w, p.accountIds ?? [], now, p.at); this.run("UPDATE clips SET status='approved', approved_at=? WHERE id=?", toSql(now), c.id); return out;
+      const pick = p.night ? L.nightPick(c, w, this.night(), now) : null, slot = pick && 'why' in pick ? no(pick.why) : pick;
+      const out = slot ? this.queue(c, w, [slot.accountId], now, slot.at) : this.queue(c, w, p.accountIds ?? [], now, p.at); this.run("UPDATE clips SET status='approved', approved_at=? WHERE id=?", toSql(now), c.id); return slot ? { ...out, at: new Date(slot.at).toString() } : out;
+    },
+    /** The night slot plan. Posts that already have a time keep it. */
+    'night.save': (p, w) => {
+      const old = this.night(), n: L.Night = { on: p.on === undefined ? old.on : p.on === true, start: String(p.start ?? old.start), perChannel: Number(p.perChannel ?? old.perChannel), gapMin: Number(p.gapMin ?? old.gapMin), staggerMin: Number(p.staggerMin ?? old.staggerMin), accountIds: [...new Set<number>((p.accountIds ?? old.accountIds).map(Number))] };
+      for (const id of n.accountIds) need(w.accounts, id, 'account'); const bad = L.nightProblem(n); if (bad) no(bad);
+      this.save('night', n);
+    },
+    /** Gives approved clips without a time the next free night slots: their own channel's, or any night channel's if they have none yet. */
+    'night.fill': (p, w, now) => {
+      const n = this.night(); if (!n.on) no('Night slots are off. Turn them on first.');
+      const put = L.fillNight(w, n, now, p.clipIds), title = (id: number) => w.clips.find(c => c.id === id)!.title;
+      for (const x of put) { if (x.postId) this.run('UPDATE posts SET due_at=? WHERE id=?', toSql(x.at), x.postId); else this.queue(need(w.clips, x.clipId, 'clip'), this.world(w.devices), [x.accountId], now, x.at); }
+      return { placed: put.map(x => `${title(x.clipId)}: ${w.accounts.find(a => a.id === x.accountId)!.handle}, ${new Date(x.at).toString()}`) };
     },
     'clip.add_channels': (p, w, now) => { const c = need(w.clips, p.id, 'clip'); if (c.status !== 'approved') no('Approve the clip first.'); return this.queue(c, w, p.accountIds ?? [], now, p.at); },
     'post.schedule': (p, w, now) => { const x = need(w.posts, p.id, 'post'); if (!['queued', 'failed'].includes(x.status)) no('Only a post that hasn\'t started can get a time.'); const at = dueTime(p.at, w, x.accountId, now, x.id); if (x.status === 'failed' && !at) no('Pick a time, and Claude tries again then.');

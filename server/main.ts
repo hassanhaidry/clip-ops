@@ -1,7 +1,8 @@
 // Local server: only this Mac can reach it.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { execFile, execFileSync, spawn } from 'node:child_process';
-import { copyFileSync, createReadStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, statfsSync, utimesSync } from 'node:fs';
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { closeSync, copyFileSync, createReadStream, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, statfsSync, utimesSync } from 'node:fs';
 import { basename, extname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { Store, Refused, chatId } from './store.ts';
@@ -38,6 +39,41 @@ let checking = Promise.resolve(); const awake = () => { checking = checking.then
 function records() { try { store.intake(); store.records(); } catch (e) { console.error('The campaign folder could not be updated.', e); } try { ping(); } catch (e) { console.error('The notification could not be sent.', e); } awake(); }
 store.backup(); records(); setInterval(() => store.backup(), L.HOUR).unref(); setInterval(records, L.MIN).unref();
 
+/** The watchdog. It only starts Claude: one run when a post is coming up or a live link still has to be submitted, never two at once.
+ *  The wake time comes from the posts, so approving or moving one changes it at once. Test copies don't start runs unless CLIPOPS_WATCH is set. */
+interface Run { id: string; pid: number | null; startedAt: number; endedAt: number | null; code: number | null; why: string[]; log: string }
+const CLAUDE = process.env.CLIPOPS_CLAUDE ?? join(process.env.HOME ?? '', '.local/bin/claude');
+const alive = (pid: number | null) => { if (!pid) return false; try { process.kill(pid, 0); return true; } catch { return false; } };
+const runs = (): Run[] => store.setting('watchRuns') ?? [], saveRuns = (r: Run[]) => store.remember('watchRuns', r.slice(0, 30));
+let ticking = false;
+async function watch() {
+  if (ticking || (process.env.CLIPOPS_DATA && !process.env.CLIPOPS_WATCH) || store.setting('watch')?.on === false) return;
+  ticking = true; try {
+    const now = Date.now(), all = runs(), last = all[0];
+    if (last && !last.endedAt) {
+      if (alive(last.pid)) { if (now - last.startedAt > L.WATCH.maxRunMin * L.MIN) { console.error(`The posting run from ${new Date(last.startedAt).toTimeString().slice(0, 5)} ran too long, so it was stopped.`); try { process.kill(-last.pid!, 'SIGTERM'); } catch { process.kill(last.pid!, 'SIGTERM'); } } return; }
+      last.endedAt = now; saveRuns(all); // ended while the app was restarting
+    }
+    if (last?.endedAt && now - last.endedAt < L.WATCH.restMin * L.MIN) return;
+    const w = store.world(), ready = L.wakes(w, now).filter(x => x.at <= now), tries: Record<string, number> = store.setting('watchTries') ?? {};
+    const todo = ready.filter(x => (tries[x.key] ?? 0) < L.WATCH.tries), gaveUp = ready.filter(x => (tries[x.key] ?? 0) === L.WATCH.tries);
+    for (const x of gaveUp) { tries[x.key] = L.WATCH.tries + 1; run('osascript', ['-e', 'on run a', '-e', 'display notification (item 2 of a) with title (item 1 of a) sound name "Glass"', '-e', 'end run', 'Clip Ops needs you', `${x.why}: two Claude runs couldn't do it. Open Clip Ops.`]).catch(() => {}); }
+    const keep = new Set(L.wakes(w, now).map(x => x.key)); for (const k of Object.keys(tries)) if (!keep.has(k)) delete tries[k];
+    if (!todo.length) return store.remember('watchTries', tries);
+    const free = await run('memory_pressure', ['-Q']).then(r => Number(/(\d+)%/.exec(r.stdout)?.[1] ?? 100), () => 100);
+    if (free < 15) return void console.error(`Only ${free}% memory free, so the posting run waits a minute.`); // never pile up on a small Mac
+    for (const x of todo) tries[x.key] = (tries[x.key] ?? 0) + 1; store.remember('watchTries', tries);
+    const id = randomUUID(), dir = join(DATA, 'runs'), log = join(dir, `${new Date(now).toISOString().slice(0, 16).replace(':', '-')}.log`); mkdirSync(dir, { recursive: true });
+    const prompt = `${readFileSync(join(ROOT, 'server', 'run.md'), 'utf8')}\nWhy you were started:\n${todo.map(x => `- ${x.why} (clip ${x.clipId}, post ${x.postId})`).join('\n')}\n`;
+    const fd = openSync(log, 'a'), child: ChildProcess = spawn('/usr/bin/nice', ['-n', '10', CLAUDE, '--chrome', '-p', prompt, '--permission-mode', 'auto', '--session-id', id, '--name', `Clip Ops run ${new Date(now).toTimeString().slice(0, 5)}`], { cwd: ROOT, detached: true, stdio: ['ignore', fd, fd] });
+    closeSync(fd); child.on('error', e => console.error('The posting run could not start.', e));
+    const r: Run = { id, pid: child.pid ?? null, startedAt: now, endedAt: child.pid ? null : now, code: null, why: todo.map(x => x.why), log }; saveRuns([r, ...all]);
+    child.on('exit', code => { const rs = runs(), me = rs.find(x => x.id === id); if (me) { me.endedAt = Date.now(); me.code = code; saveRuns(rs); } });
+    child.unref();
+  } finally { ticking = false; }
+}
+setInterval(() => watch().catch(e => console.error('The watchdog stumbled.', e)), 30_000).unref(); setTimeout(() => watch().catch(() => {}), 5000).unref();
+
 /** Reads the public view counts from YouTube, one channel after the other. Only when asked (the Channels screen's button, or `cli views` once per posting batch): the user turned the automatic reading off on 2026-12-05. */
 const tried = new Map<string, { at: number; ok: boolean }>(); let reading: Promise<void> | null = null;
 function readFeeds(fresh = 15 * L.MIN) {
@@ -57,7 +93,7 @@ async function machine() {
   const d = statfsSync(ROOT), devices: L.Device[] = [{ id: 1, kind: 'iphone', name: 'iPhone', ready: iphone }, { id: 2, kind: 'ipad', name: 'iPad', ready: true }, { id: 3, kind: 'mac_chrome', name: 'Chrome on this Mac', ready: chrome }];
   const v = { devices, mac: { onBattery: batt, freeGb: Math.floor(d.bavail * d.bsize / 1e9), rendering } }; cache = { at: Date.now(), v }; return v;
 }
-async function state() { const m = await machine(); return { world: store.world(m.devices), snapshots: store.snapshots(), channels: store.channels(), mac: m.mac, box: store.setting('box'), times: store.times(), runs: store.setting('runs'), awake: store.setting('awake')?.until ?? null }; }
+async function state() { const m = await machine(); return { world: store.world(m.devices), snapshots: store.snapshots(), channels: store.channels(), mac: m.mac, box: store.setting('box'), times: store.times(), night: store.night(), runs: store.setting('runs'), awake: store.setting('awake')?.until ?? null, watch: { on: store.setting('watch')?.on !== false, runs: runs().slice(0, 10), next: L.wakes(store.world(), Date.now())[0] ?? null } }; }
 
 /** What Claude needs to carry out the next step for a clip. */
 async function next(clipId: number, timed = false) {
@@ -66,7 +102,7 @@ async function next(clipId: number, timed = false) {
   const row = store.one('SELECT c.file_path, a.connection_ref FROM clips c, accounts a WHERE c.id=? AND a.id=?', clipId, a.id)!;
   return { do: s.do, postId: s.post.id, route: s.post.route, url: s.post.url, title: clip.title, postTitle: L.postTitle(clip), copyOnChannel: L.copiesOn(clip, a.id, w)[0] ?? null, dueAt: s.post.dueAt ? new Date(s.post.dueAt).toString() : null, caption: clip.caption, paidPartnership: L.paidOn(clip, camp), file: row.file_path, campaign: camp.name, campaignUrl: camp.sourceUrl, account: { platform: a.platform, handle: a.handle, chromeName: a.chromeName, chromeProfile: a.chromeProfile, channelRef: a.channelRef, connectionRef: row.connection_ref }, minutesLeft: L.submitWindow(s.post, camp, Date.now())?.minutesLeft, ...(s.do === 'submit' ? { whop: { ...w.whop, linked: L.linkedOnWhop(a, w), blocker: L.submitBlocker(a, camp, w) } } : {}) };
 }
-/** For Claude's scheduled runs: only what you approved and gave a time that has come. */
+/** For Claude's posting runs: only what you approved and gave a time that has come. */
 async function due() {
   const w = store.world((await machine()).devices), now = Date.now(), name = (p: L.Post) => ({ clipId: p.clipId, title: w.clips.find(c => c.id === p.clipId)!.title, postId: p.id, at: new Date(p.dueAt!).toString() });
   const q = w.posts.filter(p => p.dueAt != null && p.status === 'queued' && p.route !== 'manual');
@@ -100,6 +136,7 @@ async function open(what: string, id: number) {
     const w = store.setting('whop'), url = id ? store.one('SELECT source_url FROM campaigns WHERE id=?', id)?.source_url : 'https://contentrewards.com/c/settings'; if (!url) throw new Refused('Add the campaign\'s link first.');
     if (!w?.chromeProfile) throw new Refused('Set the Chrome profile for Content Rewards in Settings first.'); return void await run('open', ['-na', 'Google Chrome', '--args', `--profile-directory=${w.chromeProfile}`, url]);
   }
+  if (what === 'runlog') { const r = runs()[id]; if (!r || !existsSync(r.log)) throw new Refused('That run left no log.'); return void await run('open', ['-e', r.log]); }
   throw new Refused('Can\'t open that.');
 }
 

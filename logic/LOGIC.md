@@ -53,6 +53,17 @@ Each account uses the route you chose, if it's ready. If not, YouTube uses your 
 
 Posting pauses at 100 YouTube uploads a day in total, 50 Instagram posts a day per account, or 5 unfinished TikTok drafts in 24 hours.
 
+## Night slots
+
+A fixed posting grid, set on the Night screen. Each channel you tick gets the same number of slots every night, a few hours apart, from the first slot's time. The channels follow each other a few minutes apart, in the order listed, so only one upload runs at a time. Example: 4 channels, 2 slots each, 3 hours apart, 10 minutes between channels, from 18:00 gives 18:00, 18:10, 18:20, 18:30, 21:00, 21:10, 21:20, 21:30.
+
+- **Approve into a slot.** When night slots are on, the clip window offers "Next night slot": the app picks the night channel with the earliest free slot that doesn't have the clip yet, and gives the post that time. One channel per clip, so there are no duplicates.
+- **Fill free slots.** Approved clips with no time yet are listed under "Waiting for a slot". One press puts each into the next free slot, on its own channel, or on the first free night channel if it has none.
+- A slot is taken when a post on that channel has a time less than half the gap away (at most 30 minutes). A slot less than 15 minutes away is skipped, so Claude has time to get ready. The app looks 14 nights ahead.
+- "Tonight" is the first night whose last slot isn't an hour past yet. So a night from 00:00 shows the one coming up, and a night from 18:00 still shows at 01:00 if its slots run that late.
+- Only channels Claude posts to can have slots. Leave out a channel on hold. Saving a new plan never moves posts that already have a time.
+- From there it's the usual: the watchdog starts a Claude run that posts each one at its time and submits the link.
+
 ## The 30-minute clock
 
 It starts when the post goes live. When you post something yourself, pick how long ago it was when you paste the link.
@@ -100,4 +111,14 @@ These are my starting points, all at the top of `logic.ts` or in `submitWindow`:
 
 ## Campaign budget
 
-Claude reads each active campaign's budget from its Content Rewards page on every scheduled run (every 2 hours) and saves what's used and the total. Under 70% used is plenty, so keep posting. From 70% it's getting low, from 90% it's almost gone, and at 100% posting more earns nothing. A reading over 5 hours old is shown as old.
+Claude reads each active campaign's budget from its Content Rewards page on a posting run when the last reading is over 3 hours old and saves what's used and the total. Under 70% used is plenty, so keep posting. From 70% it's getting low, from 90% it's almost gone, and at 100% posting more earns nothing. A reading over 5 hours old is shown as old.
+
+## The watchdog
+
+Clip Ops starts Claude's posting runs itself (since 2026-12-06; it replaced a Claude desktop task every 3 hours). It is a timer in the server, checked every 30 seconds, so it costs nothing while it waits.
+
+- It wakes 10 minutes before each queued post with a time (not `manual`, not late, not already on the channel), 10 minutes after the time of a post that was started but never confirmed, and 8 minutes after a link went public without being submitted (unless a run already said it can't).
+- The wake times come from the posts, so approving, moving or cancelling a post changes the next wake at once. Nothing has to be written down by Claude.
+- One run at a time, 2 minutes apart. A run going for over 100 minutes is stopped. After 2 runs for the same thing it gives up and notifies you.
+- It doesn't start a run while under 15% of the Mac's memory is free; it tries again 30 seconds later.
+- Each run is `claude --chrome -p` with `server/run.md`, in Auto mode, at low priority. Its log is in `data/runs/`. Settings, Posting runs, shows the next wake and the latest runs, and turns it off.

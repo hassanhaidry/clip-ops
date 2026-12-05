@@ -174,3 +174,33 @@ test('rule summary says who checked what', () => {
   const clip = { checks: { 1: 'pass', 2: 'pass', 3: 'fail' }, checkedBy: { 1: 'system', 2: 'claude', 3: 'claude' } } as unknown as L.Clip, s = L.ruleSummary(clip, camp);
   assert.deepEqual([s.all, s.app, s.claude, s.you, s.fail.map(r => r.id), s.open.map(r => r.id)], [4, 1, 1, 0, [3], [4]]);
 });
+test('night slots: channels follow each other, and approved clips take the earliest free slot', () => {
+  const n: L.Night = { on: true, start: '18:00', perChannel: 2, gapMin: 180, staggerMin: 10, accountIds: [1, 2] }, day = new Date(2026, 11, 4).getTime(), at = (h: number, m = 0) => new Date(2026, 11, 4, h, m).getTime();
+  assert.deepEqual(L.nightSlots(n, day).map(s => [s.accountId, s.at]), [[1, at(18)], [2, at(18, 10)], [1, at(21)], [2, at(21, 10)]]);
+  assert.equal(L.nightProblem({ ...n, staggerMin: 50, gapMin: 90 }), '2 channels 50 minutes apart don\'t fit in 90 minutes. Space the slots out more, or the channels less.');
+  assert.match(L.nightProblem({ ...n, perChannel: 9 })!, /1 to 8/); assert.equal(L.nightProblem(n), null);
+  const w = (posts: L.Post[] = [], clips = [clip({ id: 1, status: 'approved' }), clip({ id: 2, status: 'approved' }), clip({ id: 3, status: 'approved' })]) => ({ campaigns: [camp()], accounts: [{ ...acc(1, 'youtube'), chromeProfile: 'P' }, { ...acc(2, 'youtube'), chromeProfile: 'P' }, { ...acc(3, 'youtube'), chromeProfile: 'P' }], clips, posts }) as L.World;
+  const noon = at(12), put = L.fillNight(w(), n, noon);
+  assert.deepEqual(put.map(x => [x.clipId, x.accountId, x.at]), [[1, 1, at(18)], [2, 2, at(18, 10)], [3, 1, at(21)]], 'one channel each, earliest first, never a held channel');
+  const queued = post({ id: 9, clipId: 2, accountId: 2, status: 'queued', url: null, postedAt: null, dueAt: null, route: 'chrome' }), taken = post({ id: 8, clipId: 1, accountId: 1, status: 'queued', url: null, postedAt: null, dueAt: at(18, 5), route: 'chrome' });
+  assert.deepEqual(L.fillNight(w([queued, taken]), n, noon).map(x => [x.clipId, x.postId, x.accountId, x.at]), [[2, 9, 2, at(18, 10)], [3, null, 1, at(21)]], 'its own channel, and a slot with a post near it is taken');
+  assert.deepEqual(L.fillNight(w(), { ...n, on: false }, noon), []);
+  assert.deepEqual(L.nightPick(clip({ status: 'review' }), w(), n, at(17, 50)), { accountId: 2, at: at(18, 10) }, 'too close to get ready is skipped');
+  assert.equal(L.tonight(n, at(21, 30)), day); assert.equal(L.tonight(n, at(23, 30)), new Date(2026, 11, 5).getTime(), 'once its slots are over, the next night');
+  assert.equal(L.tonight({ ...n, start: '00:00' }, at(22)), new Date(2026, 11, 5).getTime(), 'a night from midnight is the one coming up'); assert.equal(L.tonight({ ...n, perChannel: 3 }, new Date(2026, 11, 5, 0, 30).getTime()), day, 'after midnight it is still last night');
+  assert.equal(L.tonight({ ...n, perChannel: 1 }, new Date(2026, 11, 5, 0, 30).getTime()), new Date(2026, 11, 5).getTime());
+});
+
+test('the watchdog wakes before each timed post, for a half-done post, and for a link left unsubmitted', () => {
+  const at = (m: number) => now + m * L.MIN, q = (o = {}) => post({ status: 'queued', url: null, postedAt: null, route: 'chrome', ...o });
+  const w = (posts: L.Post[]) => ({ campaigns: [camp()], accounts: [acc(1, 'youtube'), acc(2, 'youtube')], clips: [clip({ id: 1, status: 'approved', title: 'Speed 4 - Hi' })], posts }) as L.World;
+  const plan = w([q({ id: 1, dueAt: at(60) }), q({ id: 2, accountId: 2, dueAt: at(30) }), q({ id: 3, dueAt: null }), q({ id: 4, dueAt: at(-90) }), q({ id: 5, dueAt: at(40), route: 'manual' })]);
+  assert.deepEqual(L.wakes(plan, now).map(x => [x.postId, x.at]), [[2, at(20)], [1, at(50)]], '10 minutes early; no time, too late or yours to post: none');
+  assert.equal(L.wakes(plan, now)[0].why, `Post Speed 4 at ${new Date(at(30)).toTimeString().slice(0, 5)}`);
+  const half = post({ id: 6, status: 'posting', url: null, postedAt: null, dueAt: at(-5), route: 'chrome' });
+  assert.deepEqual(L.wakes(w([half]), now).map(x => [x.key, x.at]), [['6:check:' + at(-5), at(5)]], 'started, never confirmed: look after 10 minutes');
+  assert.deepEqual(L.wakes(w([{ ...half, dueAt: at(-61) }]), now), [], 'over an hour late: left to you');
+  const live = post({ id: 7, postedAt: at(-3), dueAt: at(-3) });
+  assert.deepEqual(L.wakes(w([live]), now).map(x => [x.key, x.at]), [['7:submit', at(5)]], 'unsubmitted 8 minutes after going public');
+  assert.deepEqual(L.wakes(w([{ ...live, failNote: 'Not linked' }, { ...live, id: 8, submittedAt: now }, { ...live, id: 9, postedAt: at(-40) }]), now), [], 'a run said it can\'t, it\'s done, or the window closed');
+});

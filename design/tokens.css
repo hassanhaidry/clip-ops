@@ -1,36 +1,49 @@
-/* Clip Ops design tokens. Colour means a platform or an urgency, nothing else. */
+/* Clip Ops design tokens. Colour means a platform, an urgency, or the one main action (blue). Nothing else. */
 :root {
-  --desk: #DFE3EA;        /* page */
-  --sheet: #F8F9FB;       /* reading surface */
-  --track: #CDD3DD;       /* timeline lanes, wells */
-  --line: #B9C1CE;
-  --ink: #1C2436;
-  --ink-2: #4A556B;       /* secondary text */
-  --frame: #2B3448;       /* clip frames, always dark */
+  --desk: #F3F5F9;        /* page */
+  --sheet: #FFFFFF;       /* panels */
+  --track: #EBEEF4;       /* timeline lanes, wells, hovers */
+  --line: #DDE2EA;        /* hairlines and panel borders */
+  --ink: #10131A;
+  --ink-2: #5B6577;       /* secondary text */
+  --frame: #1B2030;       /* clip frames, always dark */
   --frame-ink: #FFFFFF;
-  --action: #1C2436;      /* main button */
-  --action-ink: #FFFFFF;
+  --nav: #FFFFFF;         /* sidebar */
 
-  --youtube: #A8205F;
+  --accent: #1F66FF;      /* the main button, the current screen, focus */
+  --accent-2: #4C8BFF;
+  --accent-ink: #FFFFFF;
+  --accent-bg: #E6EEFF;
+  --glow: 0 6px 22px -6px rgb(31 102 255 / .55);
+  --action: var(--accent); --action-ink: var(--accent-ink);
+
+  --youtube: #D32F5B;
   --tiktok: #0E9F8E;
-  --instagram: #5A55D2;
+  --instagram: #6A5CF2;
 
-  --good: #1F6B3A;  --good-bg: #D5EADB;
-  --soon: #7A4B00;  --soon-bg: #FBE3B4;
-  --urgent: #A32016; --urgent-bg: #FAD5CF;
+  --good: #17803F;  --good-bg: #DDF3E5;
+  --soon: #8A5A00;  --soon-bg: #FCEBC7;
+  --urgent: #C0281C; --urgent-bg: #FCE0DC;
 
-  --font: "Archivo", "Helvetica Neue", Arial, sans-serif;
-  --narrow: 78%;          /* font-stretch for numbers, clip titles, time */
-  --t-title: 1.75rem; --t-head: 1.125rem; --t-body: .9375rem; --t-small: .8125rem;
+  --shadow: 0 1px 2px rgb(16 19 26 / .05), 0 8px 24px -12px rgb(16 19 26 / .18);
+  --lift: 0 2px 4px rgb(16 19 26 / .06), 0 18px 40px -16px rgb(16 19 26 / .28);
+
+  --font: "Inter", "Helvetica Neue", Arial, sans-serif;
+  --narrow: 100%;         /* numbers use tabular figures */
+  --t-title: 1.6rem; --t-head: 1.0625rem; --t-body: .9375rem; --t-small: .8125rem;
 
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 40px;
-  --r-frame: 3px; --r-control: 6px; --r-sheet: 10px;
+  --r-frame: 6px; --r-control: 10px; --r-sheet: 16px;
+  --ease: cubic-bezier(.2, .8, .2, 1);
   color-scheme: light;
 }
 :root[data-theme="dark"] {
-  --desk: #1E232C; --sheet: #292F3A; --track: #39414F; --line: #4C5667;
-  --ink: #EDF0F5; --ink-2: #B3BCCB; --frame: #12161E; --action: #EDF0F5; --action-ink: #1C2436;
-  --youtube: #CF4587; --tiktok: #2BB3A3; --instagram: #7A78EE;
-  --good: #9ADBB0; --good-bg: #23442F; --soon: #FFD382; --soon-bg: #4E3A14; --urgent: #FFB3A8; --urgent-bg: #5A2720;
+  --desk: #0B0D12; --sheet: #14171E; --track: #1B1F28; --line: #252A35; --nav: #0F1117;
+  --ink: #F1F4FA; --ink-2: #8D97AB; --frame: #07090D;
+  --accent: #2D72FF; --accent-2: #5C93FF; --accent-bg: #142447; --glow: 0 8px 28px -6px rgb(45 114 255 / .6);
+  --youtube: #FF4F7E; --tiktok: #2CC9B6; --instagram: #8C82FF;
+  --good: #4ADE80; --good-bg: #10301F; --soon: #FBBF4A; --soon-bg: #3A2A0C; --urgent: #FF7A6B; --urgent-bg: #3D1512;
+  --shadow: 0 1px 0 rgb(255 255 255 / .03) inset, 0 10px 30px -18px rgb(0 0 0 / .8);
+  --lift: 0 1px 0 rgb(255 255 255 / .05) inset, 0 22px 44px -18px rgb(0 0 0 / .9);
   color-scheme: dark;
 }

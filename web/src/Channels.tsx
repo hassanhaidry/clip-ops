@@ -1,0 +1,40 @@
+import { useState } from 'react';
+import * as L from '../../logic/logic.ts';
+import { Btn, Field, NAME, Count, PostState, Stat, Tag, clock, dayName, num, useApp } from './parts.tsx';
+import { Help, HelpButton } from './Guide.tsx';
+
+const SORT = { new: 'Newest first', views: 'Most views', gained: 'Most views in 24 hours' }, FIRST = 25;
+const plus = (v: number | null) => (v === null ? '–' : v > 0 ? `+${num(v)}` : num(v));
+const s = (n: number, what: string) => `${num(n)} ${what}${n === 1 ? '' : 's'}`;
+const ago = (t: number, now: number) => { const m = Math.max(0, now - t); return m < L.HOUR ? `${Math.floor(m / L.MIN)} min ago` : m < 2 * L.DAY ? `${Math.floor(m / L.HOUR)} h ago` : `${Math.floor(m / L.DAY)} days ago`; };
+
+function Card({ c, on, pick }: { c: L.Channel; on: boolean; pick: () => void }) {
+  const { s: { world: w }, now } = useApp(), x = L.channelSum(c.videos, now), handle = w.accounts.find(a => a.id === c.accountId)?.handle;
+  return <button type="button" className="chcard" aria-pressed={on} onClick={pick}><span><b>{c.name}</b><span className="small quiet">{handle ?? 'Only watching'}</span></span>
+    {c.readAt ? <><span className="big num"><Count v={x.views} /></span><span className="small quiet">views on {c.videos.length === 1 ? 'its only video' : `its latest ${c.videos.length} videos`}</span><span className="small"><b className="num">{plus(x.gained)}</b> in 24 hours</span><span className="small quiet">{c.videos[0] ? `Last posted ${ago(c.videos[0].publishedAt, now)}` : 'Nothing public yet'}</span></> : !c.error && <span className="small quiet">Getting its numbers</span>}
+    {c.error && <Tag tone="soon" icon="warn">{c.readAt ? `Old numbers, from ${dayName(c.readAt, now).toLowerCase()} ${clock(c.readAt)}` : c.error}</Tag>}</button>;
+}
+function Watch() {
+  const { s: { channels, world: w }, act } = useApp(), [v, setV] = useState(''), only = channels.filter(c => !c.accountId), noId = w.accounts.filter(a => a.platform === 'youtube' && !a.channelRef), others = [...new Set(w.accounts.filter(a => a.platform !== 'youtube').map(a => NAME[a.platform]))];
+  return <section className="sheet stack" style={{ marginTop: 16 }}><h2>Channels you only watch</h2><p className="quiet">You see their numbers here. Claude never posts to them.</p>
+    {only.length > 0 && <ul>{only.map(c => <li className="row between" key={c.ref} style={{ padding: '6px 0' }}><span>{c.name}</span><Btn aria-label={`Stop watching ${c.name}`} onClick={() => act('watch.remove', { ref: c.ref }, 'Removed')}>Stop watching</Btn></li>)}</ul>}
+    <form className="row" style={{ alignItems: 'end' }} onSubmit={e => { e.preventDefault(); act('watch.add', { channel: v }, 'Added. Press Check now for its numbers.').then(r => r && setV('')); }}><div className="grow"><Field label="Open the channel in YouTube Studio and paste that address"><input className="field" value={v} onChange={e => setV(e.target.value)} placeholder="https://studio.youtube.com/channel/UC..." /></Field></div><button className="btn" disabled={!v.trim()}>Watch it</button></form>
+    {noId.length > 0 && <p className="small quiet">{noId.map(a => a.handle).join(', ')} {noId.length === 1 ? 'isn\'t' : 'aren\'t'} here yet. Ask Claude to add the channel id.</p>}
+    {others.length > 0 && <p className="small quiet">{others.join(' and ')} {others.length === 1 ? 'doesn\'t' : 'don\'t'} show view counts without a login, so {others.length === 1 ? 'it isn\'t' : 'they aren\'t'} here.</p>}</section>;
+}
+export function Channels() {
+  const { s: { channels, world: w }, now, clip, go, refresh } = useApp(), [only, setOnly] = useState<string | null>(null), [sort, setSort] = useState<keyof typeof SORT>('new'), [all, setAll] = useState(false), [busy, setBusy] = useState(false);
+  const one = channels.find(c => c.ref === only), list = (one ? [one] : channels).flatMap(c => c.videos), x = L.channelSum(list, now), read = Math.max(0, ...channels.map(c => c.readAt ?? 0)), wait = list.filter(v => v.gained === null).length;
+  const rows = [...list].sort((a, b) => (sort === 'views' ? b.views - a.views : sort === 'gained' ? (b.gained ?? -1) - (a.gained ?? -1) : 0) || b.publishedAt - a.publishedAt), top = Math.max(1, ...list.map(v => v.views)), name = (v: L.FeedVideo) => channels.find(c => c.ref === v.ref)!.name;
+  const tile = (label: string, v: number | null, note?: string, f: (n: number) => string = num) => v === null ? <div><span className="label">{label}</span><b className="num">–</b>{note && <span className="small quiet">{note}</span>}</div> : <Stat label={label} v={v} f={f} note={note} />;
+  return <><header className="head row between"><div><h1>Channels</h1><p className="quiet">{read ? `YouTube's public numbers, checked ${dayName(read, now).toLowerCase()} at ${clock(read)}` : 'YouTube\'s public numbers'}</p></div><div className="row"><HelpButton id="channels" /><Btn icon="refresh" disabled={busy || !channels.length} onClick={() => { setBusy(true); refresh().finally(() => setBusy(false)); }}>{busy ? 'Checking' : 'Check now'}</Btn></div></header><Help id="channels" />
+    {!channels.length ? <section className="sheet stack"><p>Add a YouTube channel in Settings, or one to watch below.</p><div><Btn main onClick={() => go('settings/accounts')}>Open Settings</Btn></div></section> : <>
+      <section className="sheet stats" aria-label={one ? `${one.name} in short` : 'All channels in short'}>{tile('Views in the last 24 hours', x.gained, wait ? `${s(wait, 'older video')} not counted until watched for a day` : undefined, plus)}{tile('Views on the latest videos', x.views, s(list.length, 'video'))}{tile('Average per video', x.average)}{tile('Posted in the last 7 days', x.week)}</section>
+      <div className="chcards">{channels.map(c => <Card key={c.ref} c={c} on={only === c.ref} pick={() => setOnly(only === c.ref ? null : c.ref)} />)}</div>
+      <section className="sheet stack"><div className="row between"><h2>{one ? `Latest on ${one.name}` : 'Latest videos on every channel'}</h2><div className="row">{one && <Btn icon="x" onClick={() => setOnly(null)}>Show every channel</Btn>}<select className="field" aria-label="Sort the videos" value={sort} onChange={e => setSort(e.target.value as keyof typeof SORT)}>{Object.entries(SORT).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></div></div>
+        {rows.length ? <div className="scroll"><table className="vids"><thead><tr><th>Video</th><th>Channel</th><th>Posted</th><th>Views</th><th className="r">In 24 hours</th><th className="r">Likes</th></tr></thead><tbody>{rows.slice(0, all ? undefined : FIRST).map(v => { const p = w.posts.find(p => p.url?.includes(v.videoId)), k = p && w.clips.find(c => c.id === p.clipId); return <tr key={v.videoId}>
+          <td><div className="vid"><span className="frame" aria-hidden="true"><img src={`https://i.ytimg.com/vi/${v.videoId}/mqdefault.jpg`} alt="" loading="lazy" referrerPolicy="no-referrer" /></span><div><a className="link" href={`https://www.youtube.com/${v.short ? 'shorts/' : 'watch?v='}${v.videoId}`} target="_blank" rel="noreferrer">{v.title}</a>{p && k && <div className="row small"><button className="link quiet" onClick={() => clip(k.id)}>{k.title}</button><PostState p={p} short /></div>}</div></div></td>
+          <td>{name(v)}</td><td className="nowrap" title={new Date(v.publishedAt).toLocaleString('en-GB')}>{ago(v.publishedAt, now)}</td><td className="youtube"><b className="num">{num(v.views)}</b><i className="bar" style={{ width: `${Math.max(1, v.views / top * 100)}%` }} /></td><td className="r num">{plus(v.gained)}</td><td className="r num">{num(v.likes)}</td></tr>; })}</tbody></table></div> : <p className="empty">{read ? 'Nothing public here yet.' : 'The first numbers come in a moment.'}</p>}
+        {!all && rows.length > FIRST && <div><Btn onClick={() => setAll(true)}>Show all {rows.length}</Btn></div>}</section></>}
+    <Watch /></>;
+}

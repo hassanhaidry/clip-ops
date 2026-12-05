@@ -7,7 +7,7 @@ A local dashboard for clipping campaigns. `npm start` runs it at http://localhos
 Everything goes through one command, which enforces the rules in [logic/LOGIC.md](logic/LOGIC.md). If it says "Refused", tell the user why. Don't work around it.
 
 ```
-npm run -s cli -- state [campaigns|accounts|clips|posts]
+npm run -s cli -- state [campaigns|accounts|clips|posts|channels]
 npm run -s cli -- files <campaignId>          finished videos not added yet
 npm run -s cli -- next <clipId>               the one thing to do next for an approved clip
 npm run -s cli -- due                         clips whose time has come, for a scheduled run
@@ -21,14 +21,16 @@ npm run -s cli -- do <action> '<json>'        every action is listed in server/s
 
 **"Make clips"**: use the user's own clip-making skill if there is one. When you start a clip, `clip.start {campaignId, title: "DEMO 04 - Working title", doing: "Cutting", chatTitle: "<this chat's title>"}` puts it in Making, and `clip.step {id, to: "rendering", doing: "Rendering"}` says what's happening. The command adds this chat's id by itself, so the user can open the chat from the clip. One number is one clip: the finished video lands on it even if the title changed. Save the finished video loose in the campaign folder, with `same name.md` beside it holding `## Title` (for YouTube) and `## Description`. The app puts it in the user's review within a few minutes, with that title and description, and moves it into its own folder. `clip.file {campaignId, file}` does it at once.
 
+**Check the rules while you make it** (user's rule, 2026-12-05): the user only watches the clip and approves or sends it back, without reading the rules. Once the clip is filed, hold it against every rule of its campaign. Then `clip.check {id, ruleId: 'rest', result: 'pass', by: 'claude'}` marks the ones you're sure of (the app keeps its own checks). A rule you're unsure of or that fails: first `clip.check {id, ruleId, result: 'unsure' or 'fail', by: 'claude', note}` with a short note, so it's the only one the user looks at. Filing a new video clears the checks, so check again after it.
+
 **The campaign folder**: the app writes `README.md` there and `details.md` in each video's folder after every change. Don't edit them, change things through the app. `folder.tidy {campaignId}` sorts videos that are still loose. Never rename a video file: its name is how duplicates are found.
 
-**"Approve X for YouTube and Instagram"**: the user's words are the approval. Use only the channels they named. If a rule still needs an eye, ask them to look. Don't mark it as fine yourself.
+**"Approve X for YouTube and Instagram"**: the user's words are the approval. Use only the channels they named. If a rule is still open, ask them to look. Don't mark it fine just to approve: only while making the clip.
 
 **"Post X"**: loop on `next <clipId>` until it says nothing:
 - `post`: run `post.start` first, then post by the route shown, then `post.live {id, url}`. If it fails, `post.failed {id, note, part}`. It goes back to the user's review in red and they get a notification, so write the note for them: what went wrong, in one short sentence. `part` is what they have to fix: `title`, `caption`, `video`, `channel` or `time`. Leave it out if it's none of those.
 - `check`: it was started but not confirmed. Look at the channel before anything else. If it's live, save its link. If it's uploaded but private, finish it, unless it's over an hour past its time: then leave it private, `post.failed`, and tell the user. If not, `post.retry`.
-- `hand_over`: send the TikTok draft, then `post.draft_sent`.
+- `hand_over`: send the TikTok draft, then `post.draft_sent`. If `paidPartnership` is true, remind the user to turn it on in TikTok.
 - `submit`: if `whop.blocker` is null, follow "Submitting on Content Rewards" below. Otherwise give the user the link, the minutes left and the blocker. If submitting itself fails, `post.submit_failed {id, note}` shows it to them in red.
 
 **Posting to YouTube (route `chrome`)**. Use Claude in Chrome, in the user's own Chrome. Never a connector such as Composio.
@@ -37,7 +39,7 @@ npm run -s cli -- do <action> '<json>'        every action is listed in server/s
 3. `post.start`. Then:
    - **`copyOnChannel` is private:** open `https://studio.youtube.com/video/<videoId>/edit`, check that its Filename is the clip's file, and use that video. Don't upload again.
    - **No copy:** `npm run -s cli -- upload <clipId>` makes a copy under 10 MB (about a minute; Claude's upload tool stops at 10 MB). Open `https://studio.youtube.com/channel/<channelRef>/videos/upload?d=ud`, `find` the hidden file input and use `file_upload` with that path. Never click "Select files": it opens a Mac dialog you can't use.
-4. Title = `postTitle`, description = `caption`, both exactly. Click a box, cmd+a, type, and end with a space so a hashtag menu closes. Audience: "No, it's not Made for Kids".
+4. Title = `postTitle`, description = `caption`, both exactly. Click a box, cmd+a, type, and end with a space so a hashtag menu closes. Audience: "No, it's not Made for Kids". Under "Show more", the Paid promotion box is ticked if `paidPartnership` is true and empty if it's false. The user picks that per video (`clip.paid {id, on}`), so never change it yourself.
 5. Never use YouTube's own Schedule. Save it as Private first. With a `dueAt` still ahead, wait for it (a background `sleep` until then), and be on the Visibility choice ready to go. At `dueAt`, choose Public and save. With no `dueAt` ("post it now"), choose Public straight away. Read the dialog in a screenshot before the last button. If Checks shows a problem, leave it private, `post.failed` with the note, and stop.
 6. Copy the link (`https://www.youtube.com/shorts/<id>`), check the list says Public, then `post.live {id, url}`. The 30 minutes to submit start now, so tell the user at once.
 7. Close the tab you opened.
@@ -51,6 +53,12 @@ npm run -s cli -- do <action> '<json>'        every action is listed in server/s
 
 Never connect or remove a channel in their settings: the user does that.
 
+**When every post of the session is live and submitted** (user's rule, 2026-12-04):
+1. Recheck all of them together. On the channel: Public, with the right title, description, Paid promotion and Audience. On the submissions page: there once, for the right campaign. In the app: `state posts` says `posted` with a `submittedAt`. Fix what's wrong, or tell the user.
+1. Update every earlier post too (user's rule, 2026-12-05). This is the only regular number check: once per batch, here. At any other time, ask the user before checking or saving views, and don't repeat a check in the same session. On https://contentrewards.com/c/submissions save each card's views with `post.views {id, source: 'content_rewards', views}`. Check the Approved, Rejected and Deleted tabs and save that with `post.review`. Run `npm run -s cli -- views` once to read YouTube's views (the app no longer reads them by itself). The user deletes the clips that stay at 0 views, so a link under Deleted, or a video gone private, is theirs: `post.review {id, review: 'deleted'}`. Never resubmit or repost it. Tell the user the totals in one short list.
+2. Close every Chrome profile on this Mac except the user's own, the one named `whop.chromeName` (`mortall_01`). List the windows and their tabs with AppleScript first and close by window id. Keep the window where Content Rewards shows `whop.user`. Leave a window open, and say so, if something in it is unfinished: an upload, another post, a form someone is filling in.
+3. Never do this while a post still has to go out or be submitted, and never touch windows that aren't `onThisComputer`.
+
 **"Check my linked channels"**: in that same window open https://contentrewards.com/c/settings, the Accounts tab, and save every row that says Connected with `whop.sync {accounts: [{platform, handle}]}`.
 
 **"Look at my YouTube channel"**: read both tabs in Studio and save the whole list with `channel.sync {id: accountId, videos: [{videoId, file, title, privacy, publishedAt, views}]}`. `privacy` is public, unlisted, scheduled or private (a draft is private). `file` is the Filename on the video's edit page, and that's how a duplicate is found, so get it for each video the app doesn't know yet. Known names are kept. It also updates the view counts.
@@ -59,7 +67,7 @@ Never connect or remove a channel in their settings: the user does that.
 
 **"Set up my Clip Ops runs"**: one scheduled task in the Claude desktop app named `clip-ops-posting`, every 2 hours (`0 */2 * * *`). Its prompt gives this folder's full path and says to start the app if it isn't running and follow "A scheduled run" below. Ask before creating it. After changing its hours, save them with `runs.set {times: ["10:00", ...]}` so the Calendar shows the truth.
 
-**A scheduled run** starts every 2 hours and keeps watch until the next one. Run `npm run -s cli -- wait 110` in the background: it ends when a clip is 10 minutes from its time, or after 110 minutes. For each clip in `clips`, loop on `next <clipId> timed`, which only returns posts the user approved and gave a time. Never approve, pick a time, add a channel, or take a post listed under `late`. If no Chrome window is connected, stop and say so. Submit each link right after its clip goes public. If `whop.blocker` isn't null, give the user the link and move on to the next clip. Then wait again for what is left of the 110 minutes.
+**A scheduled run** starts every 2 hours and keeps watch until the next one. First read each active campaign's budget: in the Content Rewards window open its `sourceUrl` (the campaign page), read the line under "Budget" (like "$857 / $10,500") and save what's paid out and the whole budget with `campaign.budget {id, used, total}` (dollars). That's how the user knows whether to keep posting. If it can't be read, skip it and say so. Run `npm run -s cli -- wait 110` in the background: it ends when a clip is 10 minutes from its time, or after 110 minutes. For each clip in `clips`, loop on `next <clipId> timed`, which only returns posts the user approved and gave a time. Never approve, pick a time, add a channel, or take a post listed under `late`. If no Chrome window is connected, stop and say so. Submit each link right after its clip goes public. If `whop.blocker` isn't null, give the user the link and move on to the next clip. Then wait again for what is left of the 110 minutes.
 
 **A clip isn't done until it's submitted.** If a run can't submit, it records `post.submit_failed` at once and doesn't try another way. Then the submit watch takes over.
 
@@ -67,7 +75,9 @@ Never connect or remove a channel in their settings: the user does that.
 
 The app also calls the user by itself: 12 minutes after a clip goes public without being submitted, and every 4 minutes until it is, it shows a notification and says it out loud. If only the user can submit it, that starts straight away.
 
-**"Here are my numbers"**: `post.views {id, source: 'platform'|'content_rewards', views}`, `post.review`, `post.payout {id, netUsd}`. Skip any row you can't match to a post and say so.
+**"How are my channels doing?"**: `state channels` has every YouTube channel with its latest 15 videos, their views, likes and what they `gained` in 24 hours (null = watched for less than a day). The app reads this from YouTube's public lists, without a login, only when asked: `npm run -s cli -- views` (once per posting batch, or when the user says so) or the Channels screen's button. It fills in the platform views of YouTube posts with it. Ask before reading it at any other time. It says nothing about private videos or file names: for duplicates use "Look at my YouTube channel". It has no subscriber counts, and no TikTok or Instagram. **"Watch this channel too"**: `watch.add {channel}` with the `UC...` id or a Studio link. Watched channels are only for looking at: never post to one, and never add one as an account unless the user asks for that.
+
+**"Here are my numbers"**: `post.views {id, source: 'platform'|'content_rewards', views}` (YouTube's platform views come in by themselves), `post.review`, `post.payout {id, netUsd}`. Skip any row you can't match to a post and say so.
 
 **box**: after checking credits, `box.status {up, credits}`.
 

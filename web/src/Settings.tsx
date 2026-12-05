@@ -4,7 +4,7 @@ import { Btn, Field, I, NAME, PLATS, Tag, clock, dayName, num, useApp, useCopy }
 import { Help, HelpButton } from './Guide.tsx';
 import { RouteSelect } from './Clips.tsx';
 
-const SECTIONS = { accounts: ['Your channels', 'link'], rewards: ['Content Rewards', 'cash'], devices: ['Devices', 'phone'], appearance: ['Appearance', 'sun'] } as const;
+const SECTIONS = { accounts: ['Your channels', 'link'], runs: ['Posting runs', 'night'], rewards: ['Content Rewards', 'cash'], devices: ['Devices', 'phone'], appearance: ['Appearance', 'sun'] } as const;
 type Section = keyof typeof SECTIONS;
 
 /** What a pasted profile link says: the platform, the name, and for YouTube the channel id when it's in there. */
@@ -81,6 +81,15 @@ function Devices() {
   const { s: { world: w }, open } = useApp(), say = { iphone: 'Claude works in the iPhone Mirroring window. Keep the phone locked and nearby.', ipad: 'Apple has no mirroring for iPad, so you tap Post on this one.', mac_chrome: 'Where your channels and Content Rewards are signed in.' };
   return <section className="sheet stack"><h2>Devices</h2><ul className="devlist">{w.devices!.map(d => <li key={d.id}><div className="row between"><h3>{d.name}</h3>{d.kind === 'ipad' ? <Tag>You use this one</Tag> : <Tag tone={d.ready ? 'good' : ''} icon={d.ready ? 'check' : undefined}>{d.kind === 'iphone' ? d.ready ? 'Mirroring is open' : 'Mirroring is closed' : d.ready ? 'Open' : 'Closed'}</Tag>}</div><p className="small quiet">{say[d.kind]}</p>{d.kind === 'iphone' && !d.ready && <Btn onClick={() => open('mirroring')}>Open iPhone Mirroring</Btn>}</li>)}</ul></section>;
 }
+/** The watchdog: Clip Ops starts a Claude run by itself when a post is coming up. */
+function Runs() {
+  const { s: { watch: x }, now, act, open } = useApp(), r0 = x.runs[0], busy = r0 && !r0.endedAt;
+  const say = (r: typeof r0) => !r.endedAt ? 'Running now' : r.code === 0 ? 'Finished' : r.code == null ? 'Ended' : 'Stopped with a problem';
+  return <section className="sheet stack"><h2>Posting runs</h2>
+    <label className="chan nplan-on"><input type="checkbox" checked={x.on} onChange={e => act('watch.save', { on: e.target.checked }, e.target.checked ? 'Claude runs start by themselves again' : 'Claude runs won\'t start by themselves')} /><span><b>Start Claude by itself for each post</b><span className="small quiet"> Clip Ops wakes 10 minutes before a post's time and starts one Claude run, which posts it and submits the link. The Claude app doesn't need to be open, but keep the lid open and the channels' Chrome windows open.</span></span></label>
+    <p className={busy ? 'where' : 'quiet'}>{busy ? <><I n="night" /><span>{`A run is going since ${clock(r0.startedAt)}: ${r0.why.join(', ')}.`}</span></> : x.next ? `Next run: ${dayName(x.next.at, now)}, ${clock(Math.max(x.next.at, now))}, to ${x.next.why[0].toLowerCase()}${x.next.why.slice(1)}.` : 'Nothing to post yet. Approve a clip with a time and a run is planned for it.'}</p>
+    {x.runs.length > 0 && <><h3>Latest runs</h3><ul className="runlist">{x.runs.map((r, i) => <li key={r.id} className="row between"><span className="stack0"><span><b className="num">{dayName(r.startedAt, now)}, {clock(r.startedAt)}</b> <span className={r.endedAt && r.code ? 'urgent' : 'quiet'}>{say(r)}{r.endedAt ? ` after ${Math.max(1, Math.round((r.endedAt - r.startedAt) / 60000))} min` : ''}</span></span><span className="small quiet">{r.why.join(' · ')}</span></span><Btn onClick={() => open('runlog', i)}>Log</Btn></li>)}</ul></>}</section>;
+}
 function Appearance() {
   const [t, set] = useTheme();
   return <section className="sheet stack"><h2>Appearance</h2><div className="themes">{(['dark', 'light'] as const).map(k => <button key={k} className={`theme ${k}`} aria-pressed={t === k} onClick={() => set(k)}><span className="mini-ui"><i /><i /><i /></span><span className="row"><I n={k === 'dark' ? 'moon' : 'sun'} />{k === 'dark' ? 'Dark' : 'Light'}</span></button>)}</div><p className="small quiet">Movement on the screens stops when Reduce motion is on in your Mac's Accessibility settings.</p></section>;
@@ -91,5 +100,5 @@ export function Settings({ section }: { section?: string }) {
   return <><header className="head row between"><div><h1>Settings</h1><p className="quiet">No passwords are kept here.</p></div>{now === 'accounts' && <HelpButton id="accounts" />}</header>
     <div className="settings"><nav className="secnav" aria-label="Settings">{(Object.keys(SECTIONS) as Section[]).map(k => <button key={k} aria-current={now === k ? 'page' : undefined} onClick={() => { location.hash = 'settings/' + k; }}><I n={SECTIONS[k][1]} />{SECTIONS[k][0]}{k === 'accounts' && links > 0 && <span className="badge num">{links}</span>}</button>)}</nav>
       <div className="stack secbody" key={now}>{now === 'accounts' ? <><Help id="accounts" /><Setup /><section className="sheet stack"><div className="row between"><h2>Your channels</h2><span className="small quiet">{links} linked</span></div>{links ? <ul className="accs">{[...w.accounts].sort((a, b) => PLATS.indexOf(a.platform) - PLATS.indexOf(b.platform)).map(a => <Account key={a.id} a={a} />)}</ul> : <p className="empty">No channels yet. Paste one below.</p>}</section><LinkAccount /></>
-        : now === 'rewards' ? <WhopBox /> : now === 'devices' ? <Devices /> : <Appearance />}</div></div></>;
+        : now === 'runs' ? <Runs /> : now === 'rewards' ? <WhopBox /> : now === 'devices' ? <Devices /> : <Appearance />}</div></div></>;
 }

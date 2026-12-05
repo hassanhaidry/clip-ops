@@ -1,7 +1,9 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import * as L from '../../logic/logic.ts';
 
-export interface State { world: L.World; snapshots: L.Snapshot[]; channels: L.Channel[]; mac: L.Machines['mac']; box: { up: boolean; credits: number; at: number } | null; times: string[]; runs: string[] | null; awake: number | null }
+export interface State { world: L.World; snapshots: L.Snapshot[]; channels: L.Channel[]; mac: L.Machines['mac']; box: { up: boolean; credits: number; at: number } | null; times: string[]; night: L.Night; runs: string[] | null; awake: number | null; watch: Watch }
+export interface WatchRun { id: string; pid: number | null; startedAt: number; endedAt: number | null; code: number | null; why: string[]; log: string }
+export interface Watch { on: boolean; runs: WatchRun[]; next: L.Wake | null }
 export interface Ctx { s: State; now: number; act: (action: string, data?: object, done?: string) => Promise<any>; open: (what: string, id?: number) => void; go: (screen: string) => void; refresh: () => Promise<any>; clip: (id: number | null) => void; toast: (m: string) => void }
 export const C = createContext<Ctx>(null!);
 export const useApp = () => useContext(C);
@@ -17,7 +19,7 @@ const ICON: Record<string, string> = {
   folder: 'M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z',
   channels: 'M4 7h16a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2ZM17 2l-5 5-5-5', refresh: 'M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5',
   chat: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z',
-  sun: 'M12 3v2M12 19v2M5 5l1.5 1.5M17.5 17.5 19 19M3 12h2M19 12h2M5 19l1.5-1.5M17.5 6.5 19 5M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z', moon: 'M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z',
+  sun: 'M12 3v2M12 19v2M5 5l1.5 1.5M17.5 17.5 19 19M3 12h2M19 12h2M5 19l1.5-1.5M17.5 6.5 19 5M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z', moon: 'M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z', night: 'M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9ZM19 3v4M21 5h-4',
   eye: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12ZM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z', cash: 'M3 6h18v12H3zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6ZM6 9v.01M18 15v.01', play: 'm8 5 11 7-11 7V5Z',
   youtube: 'M2.5 17a24 24 0 0 1 0-10 2 2 0 0 1 1.4-1.4 49.6 49.6 0 0 1 16.2 0A2 2 0 0 1 21.5 7a24 24 0 0 1 0 10 2 2 0 0 1-1.4 1.4 49.6 49.6 0 0 1-16.2 0A2 2 0 0 1 2.5 17M10 15l5-3-5-3z', tiktok: 'M9 12a4 4 0 1 0 4 4V2a5 5 0 0 0 5 5', instagram: 'M7 2h10a5 5 0 0 1 5 5v10a5 5 0 0 1-5 5H7a5 5 0 0 1-5-5V7a5 5 0 0 1 5-5ZM16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37ZM17.5 6.5h.01',
   pencil: 'M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z', trash: 'M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6', link: 'M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71',

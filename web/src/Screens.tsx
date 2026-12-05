@@ -31,11 +31,11 @@ export function Budget({ c, small }: { c: L.Campaign; small?: boolean }) {
   const { now } = useApp(), b = L.budgetLeft(c, now), say = { plenty: 'Plenty left. Keep posting.', low: 'Getting low. Post your best clips first.', almost: 'Almost gone. New clips may not get paid.', gone: 'The budget is used up. New clips won\'t earn.' };
   if (small) return b ? <span className={`bmini ${b.tone}`} title={`${usd(b.used)} of ${usd(b.total)} used`}><i><i style={{ width: `${Math.max(2, b.pct)}%` }} /></i><span className="num">{Math.round(b.pct)}%</span></span> : null;
   return <section className={`sheet budget ${b?.tone ?? 'none'}`} aria-label="Campaign budget">{b ? <>
-    <div className="row between"><span className="label"><I n="cash" />Campaign budget</span><span className="small quiet">{b.old ? 'Old reading, ' : 'Read '}{c.budgetAt ? ago(c.budgetAt, now) : ''} · updates every 2 hours</span></div>
+    <div className="row between"><span className="label"><I n="cash" />Campaign budget</span><span className="small quiet">{b.old ? 'Old reading, ' : 'Read '}{c.budgetAt ? ago(c.budgetAt, now) : ''} · updated by the posting runs</span></div>
     <div className="bnums"><b className="num"><Count v={b.used} f={usd} /></b><span className="quiet num">of {usd(b.total)} used</span><span className={`bleft ${b.tone}`}><b className="num">{usd(b.left)}</b> left</span></div>
     <div className="bbar"><i style={{ width: `${Math.max(1.5, b.pct)}%` }} /><span style={{ left: '70%' }} /><span style={{ left: '90%' }} /></div>
     <p className={`bsay ${b.tone}`}><I n={b.tone === 'plenty' ? 'check' : 'warn'} />{say[b.tone]} <span className="quiet">{Math.round(b.pct)}% used.</span></p></>
-    : <><span className="label"><I n="cash" />Campaign budget</span><p className="quiet">Not read yet. Claude reads it from the campaign page on the next scheduled run, every 2 hours.</p></>}</section>;
+    : <><span className="label"><I n="cash" />Campaign budget</span><p className="quiet">Not read yet. Claude reads it from the campaign page on the next posting run.</p></>}</section>;
 }
 export function Campaigns({ id }: { id: number }) {
   const { s: { world: w }, go, act, now } = useApp(), [edit, setEdit] = useState<'new' | 'edit' | null>(w.campaigns.length ? null : 'new'), c = w.campaigns.find(x => x.id === id) ?? w.campaigns[0], pick = (n?: number) => { setEdit(null); if (n) go('campaigns/' + n); };
